@@ -1,0 +1,9 @@
+name = "budget-tracker-ch"
+main = "worker.js"
+compatibility_date = "2024-01-01"
+
+[[kv_namespaces]]
+binding = "BUDGET_STATE"
+id = "3cba636da4064b21910fa1b27b034e02"
+
+# API_KEY is set as a secret via: wrangler secret put API_KEY
