@@ -4,6 +4,15 @@ compatibility_date = "2024-01-01"
 
 [[kv_namespaces]]
 binding = "BUDGET_STATE"
-id = "3cba636da4064b21910fa1b27b034e02"
+id = "<deine-kv-namespace-id>"
+
+# Speicher für den Datenstand (verarbeitet Buchungen streng nacheinander)
+[[durable_objects.bindings]]
+name = "BUDGET_STORE"
+class_name = "BudgetStore"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BudgetStore"]
 
 # API_KEY is set as a secret via: wrangler secret put API_KEY

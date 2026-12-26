@@ -1,47 +1,57 @@
-# 💰 Budget Tracker CH
+# Budgetplaner
 
-**Budget-Apps scheitern am manuellen Eintippen — nach zwei Wochen lässt man es bleiben. Dieser Tracker für die Schweiz (CHF) erfasst Ausgaben von selbst: ein iOS-Kurzbefehl bucht jede Apple-Pay-Zahlung automatisch.**
-_Budget apps fail at manual entry — after two weeks you stop. This Switzerland-focused tracker records expenses for you: an iOS Shortcut books every Apple Pay payment automatically._
+Ein Haushaltsbuch für die Schweiz, in das sich Einkäufe mit Apple Pay von selbst eintragen.
 
-![Screenshot](docs/screenshot.png)
+_A budget book for Switzerland that records Apple Pay purchases in shops by itself._
 
-**Live:** https://budgetplaner.questside.workers.dev
+![Budgetplaner mit erfundenen Beträgen](docs/screenshot.png)
 
----
+Ausprobieren / try it: [budgetplaner.questside.workers.dev](https://budgetplaner.questside.workers.dev), dort „Lokal nutzen“ wählen / choose "Lokal nutzen"
 
-## 🇩🇪 Deutsch
+Die Beträge im Bild sind erfunden. / The amounts in the picture are made up.
 
-### Das Problem
-Bestehende Budget-Apps sind entweder überladen, teuer im Abo, oder erfassen Ausgaben nur manuell — was man nach zwei Wochen bleiben lässt. Und ohne lückenlose Erfassung ist die ganze Übersicht wertlos.
+## Deutsch
 
-### Die Lösung
-Ein Budget-Tracker, zugeschnitten auf die Schweiz (CHF, typische Kategorien wie Krankenkasse, ÖV, Wohnen) — mit dem Kniff: **Ausgaben erfassen sich von selbst.** Ein iOS-Kurzbefehl wird bei jeder Apple-Pay-Transaktion ausgelöst und schickt Betrag + Händler direkt an die API, nichts mehr abtippen. Dazu Einnahmen und Ausgaben pro Monat, Budget je Kategorie mit Fortschrittsbalken, Sparquote. Wahlweise **lokal** (alles im Browser, kein Konto) oder mit **Cloud-Sync** über einen eigenen Server.
+### Problem
 
-### Wie funktioniert es?
-- **Frontend:** Single-File-Web-App (Vanilla JS), läuft auch als PWA auf dem Handy.
-- **Backend:** Cloudflare Worker + KV, geschützt per persönlichem API-Key.
-- **Automation:** iOS-Kurzbefehl (Shortcuts) → Trigger bei Apple-Pay-Transaktion → POST an die API. So werden Ausgaben ohne manuelles Eintippen gebucht.
-- **Privacy-First:** Der Lokal-Modus kommt ganz ohne Server aus — alle Daten bleiben im Browser.
+In den meisten Budget-Apps tippt man jede Ausgabe selbst ein, und irgendwann lässt man es bleiben. Sobald Einträge fehlen, stimmt die ganze Übersicht nicht mehr.
 
-## 🇬🇧 English
+### Lösung
 
-### The problem
-Existing budget apps are bloated, subscription-priced, or rely on manual entry — which people abandon after two weeks. And without complete capture, the whole overview is worthless.
+Ein Kurzbefehl auf dem iPhone reagiert, wenn man im Laden mit Apple Pay bezahlt, und schickt Betrag und Händler an die App. Sie ordnet die Zahlung einer Kategorie zu und zieht sie vom Budget ab. Bargeld, Überweisungen und Käufe im Internet trägt man von Hand ein.
 
-### The solution
-A budget tracker tailored to Switzerland (CHF, typical categories like health insurance, public transport, rent) — with a twist: **expenses record themselves.** An iOS Shortcut fires on every Apple Pay transaction and sends amount + merchant straight to the API, no more typing. Plus monthly income and expenses, per-category budgets with progress bars, savings rate. Runs either **locally** (all in the browser, no account) or with **cloud sync** via your own server.
+Die Kategorien passen zur Schweiz, zum Beispiel Krankenkasse, ÖV und Wohnen. Pro Monat sieht man Einnahmen, Ausgaben und was in jeder Kategorie noch übrig ist.
 
-### How it works
-- **Frontend:** single-file web app (vanilla JS), installable as a PWA.
-- **Backend:** Cloudflare Worker + KV, protected by a personal API key.
-- **Automation:** an iOS Shortcut triggers on an Apple Pay transaction and POSTs to the API, booking expenses automatically.
-- **Privacy-first:** local mode needs no server at all — data stays in the browser.
+Wer nichts auf einen Server legen will, nutzt die App lokal. Dann bleiben alle Angaben im Browser, und der Kurzbefehl fällt weg.
 
----
+### Wie es gebaut ist
 
-## Tech
-`Cloudflare Workers` · `Cloudflare KV` · `Vanilla JS / PWA` · `iOS Shortcuts` · `Apple Pay`
+- Die Oberfläche ist eine einzelne HTML-Datei ohne Framework und lässt sich auf den Startbildschirm legen.
+- Der Server ist ein Cloudflare Worker mit einem Durable Object als Speicher. Das Durable Object verarbeitet Buchungen streng nacheinander, damit bei zwei Zahlungen kurz hintereinander keine verloren geht.
+- Mehrere Geräte gleichen ihren Stand ab. Wurde an zwei Orten etwas geändert, führt die App beide Änderungen zusammen.
+- Den Zugang schützt ein persönlicher Schlüssel.
 
-## Setup
-Siehe [`shortcuts-anleitung.md`](shortcuts-anleitung.md) für die iOS-Kurzbefehl-Automation. / See `shortcuts-anleitung.md` for the iOS Shortcuts automation.
-Der API-Key wird als Cloudflare-Secret gesetzt: `wrangler secret put API_KEY`.
+## English
+
+### Problem
+
+Most budget apps expect you to type in every expense, and at some point you stop doing it. As soon as entries are missing, the whole overview is wrong.
+
+### Solution
+
+A shortcut on the iPhone reacts when you pay with Apple Pay in a shop and sends the amount and the shop to the app. The app files it under a category and deducts it from the budget. Cash, bank transfers and online purchases are entered by hand.
+
+The categories fit life in Switzerland, such as health insurance, public transport and rent. For each month you see income, expenses and what is left in every category.
+
+If you do not want your data on a server, use the app locally. Everything then stays in your browser, and the shortcut is not available.
+
+### How it is built
+
+- The front end is a single HTML file without a framework. You can add it to your home screen.
+- The server is a Cloudflare Worker that stores its data in a Durable Object. The Durable Object handles bookings strictly one after another, so two payments in quick succession cannot overwrite each other.
+- Several devices keep their data in sync. If something changed in two places, the app merges both changes.
+- A personal key protects access.
+
+## Einrichten / Setup
+
+Die Automation auf dem iPhone ist in [`shortcuts-anleitung.md`](shortcuts-anleitung.md) beschrieben (nur Deutsch). Den Schlüssel setzt man mit `npx wrangler secret put API_KEY`. / The iPhone automation is described in `shortcuts-anleitung.md` (German only). Set the key with `npx wrangler secret put API_KEY`.

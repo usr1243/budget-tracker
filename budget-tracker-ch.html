@@ -557,7 +557,7 @@ select {
 .drop-zone .dz-icon { font-size: 32px; margin-bottom: 8px; }
 .drop-zone p { color: var(--text-secondary); font-size: 13px; }
 .drop-zone strong { color: var(--primary); }
-#csv-file-input, #import-json-input { display: none; }
+#csv-file-input, #pdf-file-input, #import-json-input { display: none; }
 
 /* ── CSV / PDF Preview ───────────────────── */
 .preview-table-wrap { overflow-x: auto; max-height: 300px; overflow-y: auto; margin-bottom: 12px; }
@@ -692,6 +692,9 @@ tr:last-child td { border-bottom: none; }
 .add-fab-btn svg { width: 24px; height: 24px; stroke: #fff; }
 .add-fab-btn.visible { display: flex; }
 .add-fab-btn:hover { transform: scale(1.06); background: var(--primary-dark); }
+.add-fab-btn.scan-fab { bottom: calc(var(--bottom-nav-h) + 80px); font-size: 24px; line-height: 1; }
+.add-fab-btn.scan-fab:disabled { opacity: .7; cursor: wait; }
+#modal-hint { display: none; margin-bottom: 12px; padding: 8px 10px; border-radius: 8px; font-size: 12px; background: #FFF8E1; border: 1px solid #F2DC8B; color: #6B5200; }
 
 /* ── API Key display ─────────────────────── */
 .api-key-row { display: flex; gap: 8px; align-items: center; }
@@ -952,7 +955,7 @@ tr:last-child td { border-bottom: none; }
         <div class="sidebar-user-avatar" id="sidebar-avatar">?</div>
         <div class="sidebar-user-info">
           <div class="sidebar-user-name" id="sidebar-username">—</div>
-          <div class="sidebar-user-sub" id="sidebar-sync-label">Verbunden</div>
+          <div class="sidebar-user-sub" id="sidebar-sync-label">Wird abgeglichen…</div>
         </div>
         <button class="sidebar-logout" onclick="doLogout()" title="Abmelden">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>
@@ -1050,7 +1053,7 @@ tr:last-child td { border-bottom: none; }
           </div>
           <div class="preview-table-wrap">
             <table id="csv-preview-table">
-              <thead><tr><th>Datum</th><th>Beschreibung</th><th>Betrag</th><th>Typ</th></tr></thead>
+              <thead><tr><th style="width:32px"></th><th>Datum</th><th>Beschreibung</th><th>Betrag</th><th>Kategorie</th></tr></thead>
               <tbody id="csv-preview-body"></tbody>
             </table>
           </div>
@@ -1248,6 +1251,7 @@ tr:last-child td { border-bottom: none; }
       <span class="modal-title">Neue Transaktion</span>
       <button class="modal-close" onclick="closeQuickAdd()">&#10005;</button>
     </div>
+    <div id="modal-hint"></div>
     <div class="type-toggle" style="margin-bottom:16px">
       <button class="type-toggle-btn active" id="modal-toggle-expense" onclick="setModalTxType('expense')">Ausgabe</button>
       <button class="type-toggle-btn" id="modal-toggle-income" onclick="setModalTxType('income')">Einnahme</button>
@@ -1279,6 +1283,10 @@ tr:last-child td { border-bottom: none; }
   </div>
 </div>
 
+<!-- Quittung scannen (Foto → Vorschlag im Dialog, gebucht wird erst nach Speichern) -->
+<input type="file" id="receipt-input" accept="image/*" style="display:none" onchange="handleReceiptFile(event)">
+<button id="scan-fab" class="add-fab-btn scan-fab" onclick="document.getElementById('receipt-input').click()" title="Quittung scannen">📷</button>
+
 <!-- FAB -->
 <button id="add-fab" class="add-fab-btn" onclick="openQuickAdd()" title="Neue Transaktion">
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
@@ -1298,13 +1306,14 @@ const AUTH_MODE = 'apikey'; // ← hier umschalten
 const SUPABASE_URL      = 'https://YOUR_PROJECT_ID.supabase.co';
 const SUPABASE_ANON_KEY = 'YOUR_ANON_KEY';
 
-const { createClient } = window.supabase;
-const sb = createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+// Lädt das Supabase-Skript nicht (Störung, Werbeblocker), muss die App im apikey-Modus trotzdem starten
+const sb = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY) : null;
 
 let _currentUser = null;
 let _userApiKey  = '';
 let _localMode   = false;  // true = kein Server (Lokal-Modus-Button)
 let _workerUrl   = '';     // nur im apikey-Modus
+let _wizardOpen  = false;  // während der Einrichtung wird nicht abgeglichen
 
 // ═══════════════════════════════════════════════
 //  SCREEN MANAGEMENT
@@ -1329,6 +1338,7 @@ function showSetupWizard() {
   document.getElementById('screen-auth').style.display     = 'none';
   document.getElementById('setup-screen').style.display    = 'flex';
   document.getElementById('app').style.display             = 'none';
+  _wizardOpen = true;
   wzInit();
 }
 
@@ -1337,7 +1347,7 @@ function showApp() {
   document.getElementById('screen-auth').style.display     = 'none';
   document.getElementById('setup-screen').style.display    = 'none';
   document.getElementById('app').style.display             = 'flex';
-  ensureBenzinCategory();
+  _wizardOpen = false;
   updateSidebarUser();
   init();
   if ((state.settings.currency || 'CHF') !== 'CHF') fetchRates();
@@ -1346,7 +1356,7 @@ function showApp() {
 // ═══════════════════════════════════════════════
 //  AUTH STATE LISTENER
 // ═══════════════════════════════════════════════
-sb.auth.onAuthStateChange(async (event, session) => {
+sb?.auth.onAuthStateChange(async (event, session) => {
   if (AUTH_MODE !== 'supabase') return; // apikey mode bypasses Supabase auth
   if (_localMode) return;
   if (event === 'PASSWORD_RECOVERY') {
@@ -1408,56 +1418,265 @@ async function loadUserData() {
 }
 
 async function saveToSupabase() {
-  if (_localMode) return;
-  const dot = document.getElementById('header-sync-dot');
+  if (_localMode || !_currentUser) return;
   try {
-    if (AUTH_MODE === 'apikey') {
-      if (!_userApiKey || !_workerUrl) return;
-      const res = await fetch(_workerUrl + '/api/state', {
-        method: 'PUT',
-        headers: { 'X-API-Key': _userApiKey, 'Content-Type': 'application/json' },
-        body: JSON.stringify(state),
-      });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-    } else {
-      if (!_currentUser) return;
-      const { error } = await sb.from('profiles').update({ data: state }).eq('id', _currentUser.id);
-      if (error) throw error;
-    }
-    if (dot) { dot.classList.add('synced'); dot.classList.remove('error','local'); }
+    const { error } = await sb.from('profiles').update({ data: state }).eq('id', _currentUser.id);
+    if (error) throw error;
+    setSyncStatus('ok');
   } catch(e) {
     console.warn('saveToSupabase:', e.message);
-    if (dot) { dot.classList.add('error'); dot.classList.remove('synced','local'); }
+    setSyncStatus('error');
   }
 }
 
-async function syncFromServer() {
-  if (_localMode) return;
-  const dot = document.getElementById('header-sync-dot');
+async function syncFromSupabase() {
+  if (_localMode || !_currentUser) return;
   try {
-    if (AUTH_MODE === 'apikey') {
-      if (!_userApiKey || !_workerUrl) return;
-      const res = await fetch(_workerUrl + '/api/state', { headers: { 'X-API-Key': _userApiKey } });
-      if (!res.ok) throw new Error('HTTP ' + res.status);
-      const data = await res.json();
-      if (data) { state = { ...defaultState(), ...data }; saveLocalOnly(); renderAll(); }
-    } else {
-      if (!_currentUser) return;
-      const { data, error } = await sb.from('profiles').select('data, api_key').eq('id', _currentUser.id).single();
-      if (error) throw error;
-      _userApiKey = data?.api_key || _userApiKey;
-      if (data?.data) { state = { ...defaultState(), ...data.data }; saveLocalOnly(); renderAll(); }
-    }
-    if (dot) { dot.classList.add('synced'); dot.classList.remove('error','local'); }
-  } catch(e) {
-    if (dot) { dot.classList.add('error'); dot.classList.remove('synced','local'); }
-  }
+    const { data, error } = await sb.from('profiles').select('data, api_key').eq('id', _currentUser.id).single();
+    if (error) throw error;
+    _userApiKey = data?.api_key || _userApiKey;
+    if (data?.data) { state = normalizeState(data.data); saveLocalOnly(); renderAll(); }
+    setSyncStatus('ok');
+  } catch(e) { setSyncStatus('error'); }
 }
+
+// ═══════════════════════════════════════════════
+//  ABGLEICH MIT DEM WORKER (apikey-Modus)
+//  _base = letzter gemeinsamer Stand mit dem Server. Was in state davon abweicht, ist noch
+//  nicht hochgeladen. Beide Seiten werden pro Eintrag zusammengeführt, nie blind ersetzt.
+//  Der Worker nimmt einen Stand nur mit aktueller Versionsnummer an (_rev), sonst 409 → nochmal.
+//  Sobald Schlüssel und Adresse gesetzt sind, gehören state, _base, _start und _sent zu dieser Cloud.
+//  Sie stehen immer zusammen in CLOUD_KEY und werden nur in openCloudStore und resetSync ausgetauscht.
+// ═══════════════════════════════════════════════
+let _base = null;
+let _start = null;         // nur solange _base fehlt: Stand, mit dem dieses Gerät gestartet ist
+let _sent = null;          // { id, state }: Upload, dessen Antwort noch fehlt (App geschlossen, Netz weg)
+let _seen = null;          // { raw, state }: CLOUD_KEY, wie dieses Fenster ihn zuletzt gelesen oder geschrieben hat
+let _syncEpoch = 0;        // steigt bei An-/Abmelden: späte Antworten von vorher werden verworfen
+let _syncing = null, _syncAgain = false, _syncTimer = null, _authAsked = false;
+
+function setSyncStatus(kind) {   // 'ok' | 'error' | 'auth'
+  const dot = document.getElementById('header-sync-dot');
+  const text = kind === 'ok' ? 'Verbunden' : kind === 'auth' ? 'Schlüssel ungültig' : hasUnsynced() ? 'Noch nicht hochgeladen' : 'Keine Verbindung';
+  if (dot) { dot.classList.remove('synced','error','local'); dot.classList.add(kind === 'ok' ? 'synced' : 'error'); dot.title = text; }
+  const label = document.getElementById('sidebar-sync-label');
+  if (label) label.textContent = text;
+}
+
+// Text-Fassung mit sortierten Schlüsseln, damit die Reihenfolge der Felder egal ist
+function stable(v) {
+  return JSON.stringify(v, (k, x) => x && typeof x === 'object' && !Array.isArray(x)
+    ? Object.fromEntries(Object.entries(x).sort(([a],[b]) => a < b ? -1 : a > b ? 1 : 0)) : x);
+}
+function same(a, b) { return stable(a) === stable(b); }
+function copy(x) { return JSON.parse(JSON.stringify(x)); }
+
+function hasUserData(s = state) { return s.settings.monthlyIncome > 0 || s.transactions.length > 0; }
+function hasUnsynced() { return _base ? !same(state, _base) : hasUserData(); }
+
+// Felder: was hier geändert wurde, gilt; sonst der Serverwert
+function mergeFields(base, local, server) {
+  const out = {};
+  new Set([...Object.keys(server), ...Object.keys(local)]).forEach(k => {
+    const v = base && same(local[k], base[k]) ? server[k] : local[k];
+    if (v !== undefined) out[k] = v;
+  });
+  return out;
+}
+function mergeLists(base, local, server) {
+  const B = new Map(base.map(x => [x.id, x])), L = new Map(local.map(x => [x.id, x])), S = new Map(server.map(x => [x.id, x]));
+  const out = [];
+  new Set([...S.keys(), ...L.keys()]).forEach(id => {
+    const b = B.get(id), l = L.get(id), s = S.get(id);
+    if (l && s) out.push(mergeFields(b, l, s));
+    else if (s) { if (!b || !same(b, s)) out.push(s); }   // hier gelöscht → weg, ausser anderswo geändert
+    else if (!b || !same(b, l)) out.push(l);              // dort gelöscht → weg, ausser hier neu/geändert
+  });
+  return out;
+}
+function mergeStates(base, local, server) {
+  const out = {
+    ...server,
+    transactions: mergeLists(base.transactions, local.transactions, server.transactions),
+    categories:   mergeLists(base.categories, local.categories, server.categories),
+    goals:        mergeLists(base.goals, local.goals, server.goals),
+    settings:     mergeFields(base.settings, local.settings, server.settings),
+  };
+  // Kategorie hier gelöscht, inzwischen aber anderswo darauf gebucht → Kategorie behalten
+  const known = new Set(out.categories.map(c => c.id));
+  out.transactions.forEach(t => {
+    if (!t.category || known.has(t.category)) return;
+    const c = [...server.categories, ...local.categories, ...base.categories].find(x => x.id === t.category);
+    if (c) { out.categories.push(c); known.add(c.id); }
+  });
+  return out;
+}
+// Holt aus from, was in to fehlt (Buchungen und Sparziele, samt Kategorie), und meldet es. Nie still verwerfen
+function takeOver(from, to, skip = () => false) {
+  const missing = k => { const ids = new Set(to[k].map(x => x.id)); return from[k].filter(x => !ids.has(x.id) && !skip(k, x.id)); };
+  const extra = missing('transactions'), goals = missing('goals');
+  if (!extra.length && !goals.length) return to;
+  const lines = [...extra.map(t => `• ${formatDate(t.date)}  ${t.description || '—'}  ${formatCHF(t.amount)}`), ...goals.map(g => `• Sparziel ${g.name}`)];
+  alert(`Diese Einträge lagen nur auf diesem Gerät und kommen jetzt auch in die Cloud (${lines.length}):\n\n${lines.slice(0, 5).join('\n')}${lines.length > 5 ? `\n… und ${lines.length - 5} weitere` : ''}\n\nHast du davon etwas auf einem anderen Gerät schon gelöscht? Dann lösche es bitte nochmals.`);
+  const categories = [...to.categories];
+  const catId = id => {
+    if (categories.some(c => c.id === id)) return id;
+    const own = from.categories.find(c => c.id === id);
+    const twin = categories.find(c => c.name === (own ? own.name : 'Diverses'));
+    if (own && !twin) { categories.push(own); return id; }   // die Kategorie gab es auch nur hier
+    return (twin || categories[0])?.id || '';
+  };
+  const transactions = [...to.transactions, ...extra.map(t => ({ ...t, category: catId(t.category) }))];
+  return { ...to, categories, goals: [...to.goals, ...goals], transactions };
+}
+// Erster Abgleich dieses Geräts, noch ohne gemeinsamen Stand: Der Server gilt, was nur hier liegt, kommt dazu.
+// Was seit dem Start geändert wurde, zählt wie jede andere Änderung.
+function firstMerge(start, local, server) {
+  const names = [...local.categories, ...start.categories];
+  const twin = id => server.categories.some(c => c.id === id) ? id
+    : server.categories.find(c => c.name === names.find(x => x.id === id)?.name)?.id || id;
+  const map = s => ({ ...s, transactions: s.transactions.map(t => ({ ...t, category: twin(t.category) })) });
+  const gone = (k, id) => !local[k].some(x => x.id === id);   // inzwischen hier gelöscht
+  return mergeStates(map(start), map(local), takeOver(map(start), server, gone));
+}
+
+async function syncOnce() {
+  const epoch = _syncEpoch, url = _workerUrl + '/api/state', key = _userApiKey;
+  const call = async (opts = {}) => {
+    const signal = typeof AbortSignal !== 'undefined' && AbortSignal.timeout ? AbortSignal.timeout(15000) : undefined;
+    const res = await fetch(url, { cache: 'no-store', signal, ...opts, headers: { 'X-API-Key': key, 'Content-Type': 'application/json' } });
+    if (res.status === 401) { const e = new Error('API-Key ungültig'); e.auth = true; throw e; }
+    if (!res.ok && res.status !== 409) throw new Error('HTTP ' + res.status);
+    return res;
+  };
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const known = _base;
+    const data = await (await call()).json();
+    if (epoch !== _syncEpoch) return;
+    adoptOtherWindow();
+    if (!same(known, _base)) continue;  // das andere Fenster war schneller, diese Antwort ist vielleicht schon überholt
+    if (!Number.isInteger(data._rev)) throw new Error('Server ohne Versionsnummer');
+    if (Array.isArray(data.categories) || Array.isArray(data.transactions)) {
+      // Server nie eingerichtet, aber der Kurzbefehl hat schon gebucht: Kategorien kommen von hier
+      const bare = !Array.isArray(data.categories);
+      const server = normalizeState(bare ? { ...data, categories: state.categories } : data), before = stable(state);
+      // Der letzte Upload kam an, nur seine Antwort nicht: dann ist er der gemeinsame Stand
+      if (_sent && Array.isArray(data._puts) && data._puts.includes(_sent.id)) _base = _sent.state;
+      const base = _base || (bare ? { ...server, transactions: [] } : null);
+      state = copy(base ? mergeStates(base, state, server) : firstMerge(_start || state, state, server));   // nie dieselben Objekte wie _base
+      _base = server; _start = null; _sent = null;
+      saveLocalOnly();
+      if (stable(state) !== before) renderSoon();
+      if (!bare && same(state, server)) return;
+    } else if (!hasUserData()) {
+      return;   // Server leer und hier auch nichts: Einrichtung
+    }
+    const sent = copy(state), id = uid(), from = _base;
+    _sent = { id, state: sent };
+    saveLocalOnly();                    // vor dem Upload: die Antwort kommt vielleicht nie an
+    const res = await call({ method: 'PUT', body: JSON.stringify({ ...sent, _rev: data._rev, _put: id }) }), answer = await res.json();
+    if (epoch !== _syncEpoch) return;
+    adoptOtherWindow();
+    if (!Number.isInteger(answer._rev)) throw new Error('Server ohne Versionsnummer');   // alte Worker-Fassung: im neuen Speicher kam nichts an
+    if (_sent && _sent.id === id) _sent = null;
+    if (res.status === 409) continue;   // jemand war schneller: neu holen und zusammenführen
+    if (same(_base, from)) { _base = sent; _start = null; }   // sonst ist das andere Fenster schon weiter
+    saveLocalOnly();
+    if (!same(state, _base)) _syncAgain = true;
+    return;
+  }
+  throw new Error('Abgleich gelingt nicht');
+}
+
+// Liefert true, wenn der Abgleich gelungen ist. Läuft nie doppelt.
+function syncNow() {
+  clearTimeout(_syncTimer); _syncTimer = null;
+  if (_localMode || !_userApiKey || !_workerUrl) return Promise.resolve(false);
+  if (_syncing) { _syncAgain = true; return _syncing; }
+  const epoch = _syncEpoch;
+  const run = (async () => {
+    try {
+      do { _syncAgain = false; await syncOnce(); } while (_syncAgain && epoch === _syncEpoch);
+      if (epoch !== _syncEpoch) return false;
+      setSyncStatus('ok');
+      if ((state.settings.currency || 'CHF') !== 'CHF') fetchRates();   // holt den Kurs nur, wenn der heutige fehlt
+      return true;
+    } catch(e) {
+      if (epoch !== _syncEpoch) return false;
+      console.warn('sync:', e.message);
+      setSyncStatus(e.auth ? 'auth' : 'error');
+      if (!e.auth) scheduleSync(_syncAgain ? 1000 : 30000);
+      else if (!_authAsked && document.getElementById('app').style.display === 'flex') {
+        _authAsked = true;
+        if (confirm('Dein App-Schlüssel wird nicht mehr akzeptiert. Neue Einträge bleiben auf diesem Gerät, bis du dich neu anmeldest.\n\nJetzt neu anmelden?')) { showApiKeyLogin(); document.getElementById('ak-url').value = _workerUrl; }
+      }
+      return false;
+    }
+  })();
+  _syncing = run;
+  const free = () => { if (_syncing === run) _syncing = null; };
+  run.then(free, free);
+  return run;
+}
+function scheduleSync(ms = 600) {
+  clearTimeout(_syncTimer);
+  _syncTimer = setTimeout(syncNow, ms);
+}
+function resetSync() {   // vor An-/Abmelden
+  _syncEpoch++; clearTimeout(_syncTimer);
+  _syncTimer = null; _syncing = null; _syncAgain = false; _base = _start = _sent = _seen = null; _authAsked = false;
+}
+
+// Neu zeichnen, aber nie während jemand in ein Feld tippt
+let _renderPending = false;
+function isEditing() {
+  const a = document.activeElement;
+  if (a && /^(INPUT|SELECT|TEXTAREA)$/.test(a.tagName || '') && a.closest('#app')) return true;
+  return activeTab === 'einstellungen' && !!document.querySelector('.goal-edit-form.open');   // in einem anderen Reiter tippt niemand
+}
+function renderSoon() {
+  if (document.getElementById('app').style.display !== 'flex') return;
+  _renderPending = isEditing();
+  if (!_renderPending) renderAll();
+}
+// Kurz warten, sonst verschwindet der Knopf unter dem Finger, bevor der Tipp zählt
+document.addEventListener('focusout', () => setTimeout(() => { if (_renderPending) renderSoon(); }, 300));
 
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && _currentUser) syncFromServer();
+  if (AUTH_MODE !== 'apikey') { if (!document.hidden) syncFromSupabase(); return; }
+  if (_wizardOpen) return;
+  if (!document.hidden) comeBack();
+  if (!document.hidden || _syncTimer) syncNow();
 });
-
+// Am Mac bleibt das Fenster sichtbar, während am iPhone gezahlt wird. Dann meldet nur "focus" die Rückkehr
+window.addEventListener('focus', () => {
+  if (AUTH_MODE !== 'apikey' || _wizardOpen) return;
+  comeBack();
+  if (!_syncing) syncNow();
+});
+function comeBack() {
+  const other = adoptOtherWindow(), month = followMonth();
+  if (other || month) renderSoon();
+}
+window.addEventListener('online', () => { if (AUTH_MODE === 'apikey' && !_wizardOpen) syncNow(); });
+// Zwei Fenster derselben App teilen sich CLOUD_KEY. Steht dort etwas, das dieses Fenster nicht kennt, hat das andere gespeichert:
+// Dessen Stand gilt samt _base und _sent, eigene noch nicht gespeicherte Änderungen kommen dazu. Aufgerufen vor jedem Schreiben
+// und nach jedem Warten, sonst überschreibt ein Fenster die Einträge des anderen.
+function adoptOtherWindow() {
+  const raw = localStorage.getItem(CLOUD_KEY);
+  if (!raw || !_seen || raw === _seen.raw) return false;
+  const other = readCloudStore(_workerUrl, true);
+  if (!other) return false;
+  state = copy(mergeStates(_seen.state, state, other.state));
+  _base = other.base; _start = other.start; _sent = other.sent;
+  _seen = { raw, state: other.state };
+  setTimeout(renderSoon, 0);
+  return true;
+}
+window.addEventListener('storage', e => {
+  if (e.key !== CLOUD_KEY || _wizardOpen || !adoptOtherWindow()) return;
+  if (hasUnsynced() && !_syncTimer) scheduleSync(1000);   // falls das andere Fenster vorher geschlossen wird
+});
 // ═══════════════════════════════════════════════
 //  AUTH FUNCTIONS
 // ═══════════════════════════════════════════════
@@ -1472,23 +1691,25 @@ async function doApiKeyLogin() {
     const res = await fetch(url + '/api/state', { headers: { 'X-API-Key': key } });
     if (!res.ok) throw new Error(res.status === 401 ? 'API-Key ungültig.' : 'Server nicht erreichbar (' + res.status + ').');
     const data = await res.json();
+    resetSync();
+    _localMode  = false;
     _userApiKey = key;
     _workerUrl  = url;
     localStorage.setItem('budget_ch_apikey',    key);
     localStorage.setItem('budget_ch_workerurl', url);
-    if (data && (data.transactions || data.categories)) {
-      state = { ...defaultState(), ...data };
-      saveLocalOnly();
-    } else {
-      state = loadState();
+    // Noch nicht hochgeladene Einträge derselben Cloud bleiben erhalten (z. B. nach Schlüsselwechsel)
+    const cached = openCloudStore(url);
+    if (!cached && !data.categories && !data.transactions) {
+      const own = loadLocalModeState();
+      if (hasUserData(own) && confirm('Die Cloud ist noch leer. Daten aus dem Lokal-Modus dieses Geräts übernehmen?')) state = own;
     }
-    if (state.settings.monthlyIncome > 0 || state.transactions.length > 0) {
-      showApp();
-    } else {
-      showSetupWizard();
-    }
+    const synced = await syncNow();
+    if (!synced && !hasUserData()) throw new Error('Server nicht erreichbar.');
+    document.getElementById('ak-key').value = '';
+    if (hasUserData()) showApp(); else showSetupWizard();
   } catch(e) {
     errEl.textContent = e.message;
+  } finally {
     btn.disabled = false; btn.textContent = 'Verbinden';
   }
 }
@@ -1572,8 +1793,12 @@ async function doLogout() {
     return;
   }
   if (AUTH_MODE === 'apikey') {
+    if (hasUnsynced()) await syncNow();
+    if (hasUnsynced() && !confirm('Es gibt Änderungen, die noch nicht hochgeladen sind. Beim Abmelden gehen sie verloren.\n\nTrotzdem abmelden?')) return;
+    resetSync();
     _userApiKey = '';
     _workerUrl  = '';
+    localStorage.removeItem(CLOUD_KEY);
     localStorage.removeItem('budget_ch_apikey');
     localStorage.removeItem('budget_ch_workerurl');
     state = defaultState();
@@ -1596,14 +1821,15 @@ function closeLocalModeModal() {
   document.getElementById('local-mode-modal').classList.remove('open');
 }
 function startLocalMode() {
+  resetSync();
+  _userApiKey = ''; _workerUrl = '';   // sonst gleicht die App nach dem Abmelden mit einem leeren Stand ab
   _localMode = true;
   closeLocalModeModal();
   // Mark sync dot as local (grey)
   const dot = document.getElementById('header-sync-dot');
-  if (dot) { dot.classList.add('local'); dot.title = 'Lokal — keine Cloud-Sync'; }
-  // Load any existing local state
-  state = loadState();
-  if (state.settings.monthlyIncome > 0 || state.transactions.length > 0) {
+  if (dot) { dot.classList.remove('synced','error'); dot.classList.add('local'); dot.title = 'Lokal — keine Cloud-Sync'; }
+  state = loadLocalModeState();
+  if (hasUserData()) {
     showApp();
   } else {
     showSetupWizard();
@@ -1632,8 +1858,7 @@ function updateSidebarUser() {
   if (AUTH_MODE === 'apikey') {
     if (nameEl)   nameEl.textContent   = 'Mein Budget';
     if (avatarEl) avatarEl.textContent = '💰';
-    if (subEl)    subEl.textContent    = 'Verbunden';
-    return;
+    return;   // Statuszeile: setSyncStatus()
   }
   const email = _currentUser?.email || '';
   if (nameEl)   nameEl.textContent   = email.split('@')[0] || 'Benutzer';
@@ -1666,7 +1891,9 @@ function copyWorkerUrl() {
 // ═══════════════════════════════════════════════
 //  STATE
 // ═══════════════════════════════════════════════
-const STORAGE_KEY = 'budget_ch_state';
+const STORAGE_KEY = 'budget_ch_state';        // Altbestand (bis 2026-12) und Supabase-Modus
+const CLOUD_KEY   = 'budget_ch_cloud';        // apikey-Modus: { url, state, base, start, sent } immer zusammen
+const LOCAL_KEY   = 'budget_ch_state_local';  // Lokal-Modus, getrennt von der Cloud
 const DEFAULT_CATEGORIES = [
   { emoji: '🏠', name: 'Wohnen',         budget: 1500 },
   { emoji: '🛒', name: 'Lebensmittel',   budget: 500  },
@@ -1682,13 +1909,14 @@ const DEFAULT_CATEGORIES = [
   { emoji: '💡', name: 'Diverses',       budget: 150  },
 ];
 
-// Migration: Bestandsdaten bekommen die Motorrad-Benzin-Kategorie nachträglich
-function ensureBenzinCategory() {
-  if (!state.categories) return;
-  if (state.categories.some(c => c.name === 'Motorrad-Benzin')) return;
-  const tpl = DEFAULT_CATEGORIES.find(c => c.name === 'Motorrad-Benzin');
-  state.categories.push({ ...tpl, id: uid() });
-  saveState();
+// Benzin-Kategorie: Markierung (bleibt beim Umbenennen), sonst Originalname
+function getFuelCategory() {
+  return state.categories.find(c => c.role === 'fuel') || state.categories.find(c => c.name === 'Motorrad-Benzin');
+}
+// Auffang-Kategorie für nicht Erkanntes
+function fallbackCatId() {
+  const vis = state.categories.filter(c => !c.hidden);
+  return (vis.find(c => c.name === 'Diverses') || vis[0] || state.categories[0])?.id || '';
 }
 
 function defaultState() {
@@ -1700,34 +1928,135 @@ function defaultState() {
   };
 }
 
-let state = loadState();
+let state = AUTH_MODE === 'supabase' ? loadState() : defaultState();
 let currentMonth = todayYYYYMM();
+// Monatswechsel bei offener App: mitgehen, ausser es ist bewusst ein anderer Monat gewählt
+let _monthSeen = currentMonth;
+function followMonth() {
+  const now = todayYYYYMM(), follow = now !== _monthSeen && currentMonth === _monthSeen;
+  _monthSeen = now;
+  if (follow) currentMonth = now;
+  return follow;
+}
 let currentTxType = 'expense';
 let csvParsed = [];
 
+// Bringt jeden Datenstand (alt, Server, Backup) in die vollständige Form
+// Unlesbares Datum aus älteren Fassungen: Jede ID beginnt mit dem Zeitpunkt der Erfassung (siehe uid)
+function dateFromId(id) {
+  const ms = parseInt(String(id || '').slice(0, -5), 36);
+  return ms > Date.UTC(2020, 0, 1) && ms < Date.UTC(2100, 0, 1) ? localISO(new Date(ms)) : '';
+}
+function normalizeState(raw) {
+  const r = raw && typeof raw === 'object' ? raw : {};
+  const { _rev, _put, _puts, ...rest } = r;   // Angaben des Servers, gehören nicht zum Stand
+  const d = defaultState();
+  const num = v => Number.isFinite(parseFloat(v)) ? parseFloat(v) : 0;
+  const objs = a => a.filter(x => x && typeof x === 'object');
+  const settings = { ...d.settings, ...(r.settings || {}) };
+  settings.monthlyIncome = num(settings.monthlyIncome);
+  if (!Array.isArray(settings.catOrder)) settings.catOrder = [];
+  return {
+    ...rest,
+    transactions: objs(Array.isArray(r.transactions) ? r.transactions : []).map((t, i) => ({
+      ...t, id: String(t.id || 'alt-' + i), date: parseISODate(String(t.date || '')) || dateFromId(t.id) || todayISO(),
+      description: String(t.description ?? ''), amount: num(t.amount), type: t.type === 'income' ? 'income' : 'expense',
+    })),
+    categories: Array.isArray(r.categories) ? objs(r.categories).map((c, i) => ({
+      ...c, id: String(c.id || 'kat-' + i), emoji: String(c.emoji ?? ''), name: String(c.name ?? ''), budget: num(c.budget),
+    })) : d.categories,
+    goals: objs(Array.isArray(r.goals) ? r.goals : []).map((g, i) => ({
+      ...g, id: String(g.id || 'ziel-' + i), name: String(g.name ?? ''), target: num(g.target), current: num(g.current), deadline: g.deadline || null,
+    })),
+    settings,
+  };
+}
+
+function readStored(key) {
+  try { return JSON.parse(localStorage.getItem(key)); } catch(e) { return null; }
+}
 function loadState() {
-  try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) return JSON.parse(raw);
-  } catch(e) {}
-  return defaultState();
+  const raw = readStored(STORAGE_KEY);
+  return raw ? normalizeState(raw) : defaultState();
+}
+function loadLocalModeState() {
+  const raw = readStored(LOCAL_KEY);
+  return raw ? normalizeState(raw) : defaultState();
+}
+// Was dieses Gerät zu einer Cloud gespeichert hat: { state, base, start, sent }
+let _oldTaken = null;   // übernommener Altbestand im Wortlaut, wird beim nächsten Speichern gelöscht
+function readCloudStore(url, onlyCloud = false) {
+  const c = readStored(CLOUD_KEY), norm = x => x ? normalizeState(x) : null;
+  const host = u => { try { return new URL(u).host; } catch(e) { return String(u); } };
+  if (c && c.state && host(c.url) !== host(url)) return null;
+  // Altbestand vor der Umstellung (2026-12), noch ohne gemeinsamen Stand
+  const old = onlyCloud ? null : norm(readStored(STORAGE_KEY));
+  if (old) _oldTaken = localStorage.getItem(STORAGE_KEY);
+  if (!c || !c.state) return old && { state: old, base: null, start: copy(old), sent: null };
+  const out = { state: norm(c.state), base: norm(c.base), start: norm(c.start), sent: c.sent ? { id: c.sent.id, state: norm(c.sent.state) } : null };
+  if (!out.base && !out.start) out.start = copy(out.state);
+  // Beides da: Ein altes Fenster hat nach der Umstellung weitergeschrieben
+  if (old) out.state = takeOver(old, out.state, (k, id) => !!out.base && out.base[k].some(x => x.id === id));
+  return out;
+}
+// Tauscht state, _base, _start und _sent gemeinsam aus. false = zu dieser Cloud liegt hier nichts
+function openCloudStore(url) {
+  let raw, c;
+  do { raw = localStorage.getItem(CLOUD_KEY); c = readCloudStore(url); }
+  while (localStorage.getItem(CLOUD_KEY) !== raw);   // solange hier eine Meldung offen war, kann ein anderes Fenster gespeichert haben
+  state = c ? c.state : defaultState();
+  _base = c ? c.base : null; _start = c ? c.start : null; _sent = c ? c.sent : null;
+  _seen = { raw, state: copy(state) };
+  if (c && _oldTaken !== null) saveLocalOnly();
+  return !!c;
 }
 
 function saveState() {
   saveLocalOnly();
-  saveToSupabase();
+  if (_localMode) return;
+  if (AUTH_MODE === 'apikey') scheduleSync(); else saveToSupabase();
 }
 
 function saveLocalOnly() {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    if (_localMode) localStorage.setItem(LOCAL_KEY, JSON.stringify(state));
+    else if (AUTH_MODE === 'apikey') {
+      if (!_userApiKey) return;
+      adoptOtherWindow();
+      const all = { url: _workerUrl, state, base: _base, start: _start, sent: _sent };
+      let raw = JSON.stringify(all);
+      try { localStorage.setItem(CLOUD_KEY, raw); }
+      catch(e) { raw = JSON.stringify({ ...all, sent: null }); localStorage.setItem(CLOUD_KEY, raw); }   // Platz knapp: ohne Vormerkung
+      _seen = { raw, state: copy(state) };
+      // Den Altbestand nur löschen, wenn genau dieser Inhalt übernommen ist: Ein altes Fenster kann weiter hineinschreiben
+      if (_oldTaken !== null && localStorage.getItem(STORAGE_KEY) === _oldTaken) localStorage.removeItem(STORAGE_KEY);
+      _oldTaken = null;
+    }
+    else localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch(e) {
+    console.warn('Speicher voll:', e.message);
+    if (_fullTold) return;
+    _fullTold = true;
+    alert(`Der Speicher auf diesem Gerät ist voll.\n\n${_localMode ? 'Neue' : 'Ohne Internet gemachte'} Einträge gehen verloren, sobald du die App schliesst. Bitte in den Einstellungen "Export JSON" drücken und danach alte Buchungen löschen.`);
+  }
 }
+let _fullTold = false;
 
 // ═══════════════════════════════════════════════
 //  UTILS
 // ═══════════════════════════════════════════════
-function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
-function todayYYYYMM() { return new Date().toISOString().slice(0, 7); }
-function todayISO() { return new Date().toISOString().slice(0, 10); }
+// Nie zweimal dieselbe: Beim Import entstehen viele im selben Augenblick, und der Abgleich hält gleiche IDs für eine Buchung
+function uid() {
+  const used = uid.used || (uid.used = new Set());
+  let id;
+  do { id = Date.now().toString(36) + Math.random().toString(36).slice(2, 7); } while (used.has(id));
+  used.add(id);
+  return id;
+}
+// Ortszeit des Geräts, nicht UTC (sonst zählt kurz nach Mitternacht noch der Vortag)
+function localISO(d) { return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0'); }
+function todayISO() { return localISO(new Date()); }
+function todayYYYYMM() { return todayISO().slice(0, 7); }
 
 function formatCHF(amount) {
   const n = parseFloat(amount) || 0;
@@ -1759,8 +2088,9 @@ async function fetchRates() {
     const data = await res.json();
     const rates = {};
     (Array.isArray(data) ? data : []).forEach(r => { rates[r.quote] = r.rate; });
+    if (!rates.EUR) throw new Error('kein Kurs geliefert');   // sonst endlos: speichern → abgleichen → Kurs holen → speichern
     state.settings.rates = rates; state.settings.ratesAt = today;
-    saveState(); renderAll();
+    saveState(); renderSoon();
   } catch(e) { renderRateInfo(); }
 }
 
@@ -1780,14 +2110,53 @@ function formatDate(iso) {
 }
 
 function parseISODate(str) {
-  if (!str) return '';
-  str = str.trim();
-  if (/^\d{4}-\d{2}-\d{2}$/.test(str)) return str;
-  if (/^\d{2}\.\d{2}\.\d{4}$/.test(str)) { const [d,m,y]=str.split('.'); return `${y}-${m}-${d}`; }
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test(str)) { const [d,m,y]=str.split('/'); return `${y}-${m}-${d}`; }
-  if (/^\d{1,2}\/\d{1,2}\/\d{4}$/.test(str)) { const p=str.split('/'); return `${p[2]}-${p[0].padStart(2,'0')}-${p[1].padStart(2,'0')}`; }
-  const d = new Date(str); if (!isNaN(d)) return d.toISOString().slice(0,10);
-  return '';
+  const s = String(str || '').trim();
+  let m, y, mo, d;
+  if ((m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})(?!\d)/))) [, y, mo, d] = m;
+  else if ((m = s.match(/^(\d{1,2})[.\/](\d{1,2})[.\/](\d{4}|\d{2})(?!\d)/))) {
+    [, d, mo, y] = m;
+    if (s.includes('/') && +mo > 12) [d, mo] = [mo, d];   // US-Reihenfolge, nur wenn eindeutig
+    if (y.length === 2) y = '20' + y;
+  } else {
+    if (!/[a-zäöü]{3}/i.test(s)) return '';               // nur noch ausgeschriebene Monate
+    const t = new Date(s); return isNaN(t) ? '' : localISO(t);
+  }
+  const iso = `${y}-${mo.padStart(2,'0')}-${d.padStart(2,'0')}`;
+  const t = new Date(iso + 'T00:00:00Z');
+  return !isNaN(t) && t.toISOString().slice(0,10) === iso ? iso : '';
+}
+
+// parseAmount und termMatches stehen gleich in backend/worker.js — bei Änderungen beide anpassen.
+function parseAmount(v) {
+  if (typeof v === 'number') return v;
+  const s = String(v ?? '').replace(/[\u2212\u2012-\u2015]/g, '-')
+    .replace(/\p{L}+\.?/gu, ' ');                         // "Fr." weg, sonst zählt der Punkt in "Fr.45.30" mit
+  const m = s.match(/(?:\d|[.,]\d)[\d.,'\u2019\u2018\u02BC\u0060\u00B4\s\u00A0\u202F]*/);
+  if (!m) return NaN;
+  const before = s.slice(0, m.index), after = s.slice(m.index + m[0].length);
+  let n = m[0].replace(/[^\d.,]/g, '');
+  const openEnd = /[.,]$/.test(n);                       // "45.-" heisst 45 Franken, nicht minus
+  n = n.replace(/[.,]+$/, '');
+  const neg = before.includes('-') || (!openEnd && /^-/.test(after));
+  const dot = n.lastIndexOf('.'), comma = n.lastIndexOf(',');
+  let dec = -1;
+  if (dot >= 0 && comma >= 0) dec = Math.max(dot, comma);
+  else if (dot >= 0 || comma >= 0) {
+    const sep = dot >= 0 ? '.' : ',', pos = Math.max(dot, comma);
+    const several = n.indexOf(sep) !== pos;
+    const thousands = n.length - pos - 1 === 3 && /^[1-9]\d{0,2}$/.test(n.slice(0, pos));
+    if (!several && !thousands) dec = pos;
+  }
+  const value = parseFloat(dec < 0 ? n.replace(/[.,]/g, '') : n.slice(0, dec).replace(/[.,]/g, '') + '.' + n.slice(dec + 1));
+  return neg ? -value : value;
+}
+function termMatches(text, term) {
+  const t = String(term || '').trim().toLowerCase();
+  if (!t) return false;
+  const hay = text.toLowerCase();
+  if (t.length >= 8) return hay.includes(t);
+  const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return new RegExp(`(?<!\\p{L})${esc}(?!\\p{L})`, 'u').test(hay);
 }
 
 function monthLabel(ym) {
@@ -1812,7 +2181,7 @@ const WZ_TOTAL_STEPS = 4;
 let wz = { step:1, currency:'CHF', income:0, cats:{}, goal:{} };
 
 function wzInit() {
-  wz.cats = {};
+  wz = { step:1, currency:'CHF', income:0, cats:{}, goal:{} };
   state.categories.forEach(c => { wz.cats[c.id] = { selected:true, budget:c.budget, pct:CAT_PCT[c.name]||5 }; });
   wzRender();
 }
@@ -1834,7 +2203,7 @@ function wzRender() {
 function wzStep1() {
   const cur=wz.currency;
   return `<div class="wizard-step-title">Willkommen! 👋</div>
-    <div class="wizard-step-sub">In welcher Währung möchtest du dein Budget verwalten?</div>
+    <div class="wizard-step-sub">In welcher Währung sollen Beträge angezeigt werden? Eingaben sind immer in CHF.</div>
     <div class="type-toggle" style="max-width:280px;margin:0 auto 20px">
       ${['CHF','EUR','USD'].map(c=>`<button class="type-toggle-btn${c===cur?' active':''}" onclick="wz.currency='${c}';wzRender()">${c}</button>`).join('')}
     </div>
@@ -1843,7 +2212,7 @@ function wzStep1() {
 
 function wzStep2() {
   return `<div class="wizard-step-title">Monatliches Einkommen</div>
-    <div class="wizard-step-sub">Wie viel verdienst du netto pro Monat? (in ${wz.currency})</div>
+    <div class="wizard-step-sub">Wie viel verdienst du netto pro Monat? (in CHF)</div>
     <div class="form-row">
       <input type="number" id="wz-income" placeholder="z.B. 5500" min="0" step="100"
              value="${wz.income||''}" onkeydown="if(event.key==='Enter')wzGoTo(3)"
@@ -1856,7 +2225,7 @@ function wzStep2() {
 }
 
 function wzUpdateIncomeBudgets(val) {
-  const income=parseFloat(val)||0; wz.income=income;
+  const income=Math.max(0,parseFloat(val)||0); wz.income=income;
   state.categories.forEach(c => {
     const pct=CAT_PCT[c.name]||5;
     wz.cats[c.id].budget=income>0?Math.round(income*pct/100/10)*10:c.budget;
@@ -1903,7 +2272,7 @@ function wzToggleCat(id) { if(wz.cats[id]) wz.cats[id].selected=!wz.cats[id].sel
 
 function wzSetBudget(id,val) {
   if(wz.cats[id]) {
-    wz.cats[id].budget=parseFloat(val)||0;
+    wz.cats[id].budget=Math.max(0,parseFloat(val)||0);
     if(wz.income>0) wz.cats[id].pct=Math.round(wz.cats[id].budget/wz.income*100);
     const income=wz.income||0;
     const total=state.categories.filter(c=>wz.cats[c.id]?.selected).reduce((s,c)=>s+(wz.cats[c.id]?.budget||0),0);
@@ -1938,7 +2307,7 @@ function wzStep4() {
 }
 
 function wzGoTo(step) {
-  if(wz.step===2){ const v=parseFloat(document.getElementById('wz-income')?.value); if(step>2&&(!v||v<=0)){alert('Bitte gib ein gültiges Einkommen ein.');return;} if(v>0){wz.income=v;wzUpdateIncomeBudgets(v);} }
+  if(wz.step===2){ const v=parseFloat(document.getElementById('wz-income')?.value); if(step>2&&(!v||v<=0)){alert('Bitte gib ein gültiges Einkommen ein.');return;} if(v>0&&v!==wz.income) wzUpdateIncomeBudgets(v); }
   if(wz.step===4){ wz.goal={ name:document.getElementById('wz-goal-name')?.value.trim()||'', target:parseFloat(document.getElementById('wz-goal-target')?.value)||0, current:parseFloat(document.getElementById('wz-goal-current')?.value)||0, deadline:document.getElementById('wz-goal-deadline')?.value||'' }; }
   wz.step=step; wzRender();
   document.getElementById('setup-screen').scrollTop=0;
@@ -1952,9 +2321,9 @@ function wzFinish() {
   state.settings.monthlyIncome=wz.income;
   state.settings.currency=wz.currency;
   state.categories.forEach(c=>{ const d=wz.cats[c.id]; if(d){c.hidden=!d.selected;c.budget=d.budget;} });
-  if(wz.goal.name&&wz.goal.target>0) state.goals.push({id:uid(),name:wz.goal.name,target:wz.goal.target,current:wz.goal.current,deadline:wz.goal.deadline||null});
-  saveState();
+  if(wz.goal.name&&wz.goal.target>0) state.goals.push({id:uid(),name:wz.goal.name,target:wz.goal.target,current:Math.max(0,wz.goal.current),deadline:wz.goal.deadline||null});
   showApp();
+  saveState();
 }
 
 // ═══════════════════════════════════════════════
@@ -1964,6 +2333,8 @@ function init() {
   renderAll();
   const fab=document.getElementById('add-fab');
   if(fab) fab.classList.add('visible');
+  const sfab=document.getElementById('scan-fab');
+  if(sfab) sfab.classList.add('visible');
 }
 
 let activeTab='overview';
@@ -1979,6 +2350,8 @@ function switchTab(tab) {
   document.getElementById('tab-'+tab).classList.add('active');
   const fab=document.getElementById('add-fab');
   if(fab) fab.classList.toggle('visible', tab==='overview');
+  const sfab=document.getElementById('scan-fab');
+  if(sfab) sfab.classList.toggle('visible', tab==='overview');
   render();
 }
 
@@ -1988,7 +2361,7 @@ function render() {
   else if(activeTab==='einstellungen'){renderKategorien();renderSparziele();renderIncomeDisplay();renderApiKeySection();}
 }
 
-function renderAll() { renderOverview(); renderAusgaben(); renderKategorien(); renderSparziele(); renderIncomeDisplay(); }
+function renderAll() { followMonth(); renderOverview(); renderAusgaben(); renderKategorien(); renderSparziele(); renderIncomeDisplay(); renderApiKeySection(); }
 
 // ═══════════════════════════════════════════════
 //  TAB: ÜBERSICHT
@@ -2000,18 +2373,7 @@ function changeMonth(delta) {
   renderOverview();
 }
 
-function initCatOrder() {
-  if(!state.settings.catSortMode) state.settings.catSortMode='desc';
-  if(!state.settings.catOrder) state.settings.catOrder=[];
-  const visibleIds=state.categories.filter(c=>!c.hidden).map(c=>c.id);
-  const existingSet=new Set(visibleIds);
-  const filtered=state.settings.catOrder.filter(id=>existingSet.has(id));
-  const missing=visibleIds.filter(id=>!filtered.includes(id));
-  state.settings.catOrder=[...filtered,...missing];
-}
-
 function renderOverview() {
-  initCatOrder();
   const headerEl=document.getElementById('header-month-label');
   if(headerEl) headerEl.textContent=monthLabel(currentMonth);
   const txs=getMonthTx(currentMonth);
@@ -2038,7 +2400,7 @@ function renderBenzinChart() {
   const card=document.getElementById('benzin-card');
   const chartEl=document.getElementById('benzin-chart');
   if(!card||!chartEl) return;
-  const cat=state.categories.find(c=>c.name==='Motorrad-Benzin');
+  const cat=getFuelCategory();
   if(!cat){ card.style.display='none'; return; }
   // Monatssummen der letzten 12 Monate
   const months=[];
@@ -2083,7 +2445,6 @@ function renderBenzinChart() {
 }
 
 function renderCatBreakdown() {
-  initCatOrder();
   const mode=state.settings.catSortMode||'desc';
   ['desc','asc','custom'].forEach(m=>{ const el=document.getElementById('sort-'+m); if(el) el.classList.toggle('active',m===mode); });
   let cats=state.categories.filter(c=>!c.hidden).map(cat=>({cat,spent:getCatSpend(cat.id,currentMonth),budget:cat.budget||0})).filter(({spent,budget})=>!(spent===0&&budget===0));
@@ -2094,16 +2455,16 @@ function renderCatBreakdown() {
   if(!cats.length){ container.innerHTML='<div class="empty-state"><div class="empty-icon">📊</div><p>Keine Ausgaben in diesem Monat</p></div>'; container.classList.remove('sort-mode-custom'); return; }
   container.classList.toggle('sort-mode-custom',mode==='custom');
   container.innerHTML=cats.map(({cat,spent,budget})=>{
-    const pct=budget>0?Math.min(100,(spent/budget)*100):(spent>0?100:0);
+    const pct=budget>0?(spent/budget)*100:(spent>0?100:0);
     const colorClass=pct>=100?'red':pct>=80?'orange':'green';
     return `<div class="cat-bar-item" draggable="${mode==='custom'}" data-cat-id="${sanitize(cat.id)}">
       <div class="cat-drag-handle" title="Ziehen zum Sortieren">&#8942;&#8942;</div>
       <div class="cat-bar-content">
         <div class="cat-bar-header">
           <span class="cat-bar-name">${sanitize(cat.emoji)} ${sanitize(cat.name)}</span>
-          <span class="cat-bar-amounts">${fmt(spent)} / ${fmt(budget)} (${pct.toFixed(0)}%)</span>
+          <span class="cat-bar-amounts">${fmt(spent)} / ${fmt(budget)} (${budget>0?pct.toFixed(0)+'%':'kein Budget'})</span>
         </div>
-        <div class="cat-bar-track"><div class="cat-bar-fill ${colorClass}" style="width:${pct}%"></div></div>
+        <div class="cat-bar-track"><div class="cat-bar-fill ${colorClass}" style="width:${Math.min(100,pct)}%"></div></div>
       </div>
     </div>`;
   }).join('');
@@ -2174,11 +2535,16 @@ function openQuickAdd() {
   document.getElementById('modal-amount').value='';
   document.getElementById('modal-desc').value='';
   document.getElementById('modal-date').value=todayISO();
+  setModalHint('');
   document.getElementById('modal-cat').innerHTML=state.categories.filter(c=>!c.hidden).map(c=>`<option value="${sanitize(c.id)}">${sanitize(c.emoji)} ${sanitize(c.name)}</option>`).join('');
   document.getElementById('quick-add-modal').classList.add('open');
   setTimeout(()=>document.getElementById('modal-amount').focus(),100);
 }
-function closeQuickAdd() { document.getElementById('quick-add-modal').classList.remove('open'); }
+let _pendingReceipt=null;   // Quittung, die fertig wurde, während der Dialog offen war
+function closeQuickAdd() {
+  document.getElementById('quick-add-modal').classList.remove('open');
+  if(_pendingReceipt){ const p=_pendingReceipt; _pendingReceipt=null; setTimeout(()=>openQuickAddFromReceipt(p),0); }
+}
 function handleModalBackdropClick(e) { if(e.target===document.getElementById('quick-add-modal')) closeQuickAdd(); }
 function setModalTxType(type) {
   modalTxType=type;
@@ -2193,54 +2559,170 @@ function saveQuickAdd() {
   const date=document.getElementById('modal-date').value;
   if(!amount||amount<=0){alert('Bitte gib einen gültigen Betrag ein.');return;}
   if(!date){alert('Bitte wähle ein Datum.');return;}
-  state.transactions.push({id:uid(),date,description:desc,category:cat,amount,type:modalTxType});
+  state.transactions.push({id:uid(),date,description:desc,category:getCatById(cat)?cat:fallbackCatId(),amount,type:modalTxType});
   saveState(); closeQuickAdd(); renderAll();
 }
 document.addEventListener('keydown',e=>{if(e.key==='Escape') closeQuickAdd();});
+
+// ═══════════════════════════════════════════════
+//  QUITTUNG SCANNEN  (Foto → Worker → Claude → Vorschlag im Dialog)
+//  Der Worker liefert nur einen Vorschlag. Gebucht wird erst über "Speichern".
+//  Das Foto wird nirgends gespeichert.
+// ═══════════════════════════════════════════════
+function setModalHint(msg) {
+  const el=document.getElementById('modal-hint');
+  if(!el) return;
+  el.textContent=msg||'';           // textContent: nie HTML aus Quittungstext
+  el.style.display=msg?'block':'none';
+}
+function resizeImageToJpeg(file, maxSide=1600, quality=0.85) {
+  return new Promise((resolve,reject)=>{
+    const url=URL.createObjectURL(file); const img=new Image();
+    img.onload=()=>{
+      URL.revokeObjectURL(url);
+      const s=Math.min(1,maxSide/Math.max(img.width,img.height));
+      const c=document.createElement('canvas');
+      c.width=Math.max(1,Math.round(img.width*s)); c.height=Math.max(1,Math.round(img.height*s));
+      c.getContext('2d').drawImage(img,0,0,c.width,c.height);
+      resolve(c.toDataURL('image/jpeg',quality).split(',')[1]);
+    };
+    img.onerror=()=>{ URL.revokeObjectURL(url); reject(new Error('Bild konnte nicht geladen werden')); };
+    img.src=url;
+  });
+}
+let _scanBusy=false;
+async function handleReceiptFile(e) {
+  const file=e.target.files&&e.target.files[0]; e.target.value='';
+  if(!file) return;
+  if(_localMode||AUTH_MODE!=='apikey'||!_userApiKey||!_workerUrl){ alert('Der Quittungs-Scan braucht die Cloud-Anmeldung (nicht den Lokal-Modus).'); return; }
+  if(_scanBusy) return;
+  _scanBusy=true; const epoch=_syncEpoch;
+  const fab=document.getElementById('scan-fab'); const old=fab.textContent;
+  fab.textContent='⏳'; fab.disabled=true;
+  try {
+    const image=await resizeImageToJpeg(file);
+    const res=await fetch(_workerUrl+'/api/receipt',{method:'POST',headers:{'X-API-Key':_userApiKey,'Content-Type':'application/json'},body:JSON.stringify({image,mediaType:'image/jpeg'})});
+    const data=await res.json().catch(()=>({}));
+    if(!res.ok) throw new Error(data.error||('Fehler '+res.status));
+    if(epoch!==_syncEpoch) return;   // inzwischen abgemeldet
+    if(document.getElementById('quick-add-modal').classList.contains('open')){
+      _pendingReceipt=data.proposal;
+      setModalHint('Deine Quittung ist gelesen. Sie erscheint, sobald dieser Eintrag gespeichert oder geschlossen ist.');
+    } else openQuickAddFromReceipt(data.proposal);
+  } catch(err) {
+    alert('Quittung konnte nicht gelesen werden: '+err.message);
+  } finally {
+    _scanBusy=false; fab.textContent=old; fab.disabled=false;
+  }
+}
+function openQuickAddFromReceipt(p) {
+  openQuickAdd();
+  document.getElementById('modal-amount').value=Number(p.total).toFixed(2);
+  document.getElementById('modal-desc').value=String(p.description||'');
+  document.getElementById('modal-date').value=p.date;
+  const sel=document.getElementById('modal-cat');
+  const known=[...sel.options].some(o=>o.value===p.categoryId);
+  sel.value=known?p.categoryId:fallbackCatId();
+  const notes=['Von der Quittung gelesen – bitte prüfen.'];
+  if(!known) notes.push('Keine passende Kategorie gefunden, bitte wählen.');
+  if(p.currency&&p.currency!=='CHF') notes.push('Währung '+p.currency+', nicht CHF – Betrag umrechnen!');
+  if(p.dateGuessed) notes.push('Datum nicht lesbar, heutiges Datum eingesetzt.');
+  if(p.duplicate) notes.push('Achtung: gleiche Buchung (Datum + Betrag) gibt es schon.');
+  if(p.confidence<0.6) notes.push('Die KI ist unsicher.');
+  setModalHint(notes.join(' '));
+}
 function deleteTx(id) { if(!confirm('Transaktion löschen?'))return; state.transactions=state.transactions.filter(t=>t.id!==id); saveState(); renderAll(); }
 
 // ═══════════════════════════════════════════════
 //  CSV IMPORT
 // ═══════════════════════════════════════════════
 function handleFileSelect(e) { const file=e.target.files[0]; if(file) parseCSV(file); e.target.value=''; }
-function parseCSV(file) { const r=new FileReader(); r.onload=e=>{csvParsed=detectAndParseCSV(e.target.result);showCSVPreview(csvParsed);}; r.readAsText(file,'UTF-8'); }
+function parseCSV(file) { const r=new FileReader(); r.onload=e=>{csvParsed=detectAndParseCSV(decodeText(e.target.result));showCSVPreview(csvParsed);}; r.readAsArrayBuffer(file); }
+// Bank-Dateien sind nicht immer UTF-8. Falsch gelesen würde aus 1’234.50 der Betrag 1
+function decodeText(buf) {
+  const b=new Uint8Array(buf), read=(name,opt)=>new TextDecoder(name,opt).decode(b);
+  if(b[0]===0xFF&&b[1]===0xFE) return read('utf-16le');
+  if(b[0]===0xFE&&b[1]===0xFF) return read('utf-16be');
+  try { return read('utf-8',{fatal:true}); } catch(e) {}
+  const win=read('windows-1252'), mac=read('macintosh'), umlauts=t=>(t.match(/[äöüÄÖÜéèàç’]/g)||[]).length;
+  return umlauts(mac)>umlauts(win)?mac:win;
+}
 function detectDelimiter(line) { return (line.match(/;/g)||[]).length>=(line.match(/,/g)||[]).length?';':','; }
-function detectAndParseCSV(text) {
-  const lines=text.replace(/\r\n/g,'\n').replace(/\r/g,'\n').split('\n').filter(l=>l.trim());
-  if(lines.length<2) return [];
-  let headerIdx=0;
-  for(let i=0;i<Math.min(lines.length,6);i++){ const l=lines[i].toLowerCase(); if(l.includes('datum')||l.includes('date')||l.includes('buchung')){headerIdx=i;break;} }
-  const headerLine=lines[headerIdx]; const delim=detectDelimiter(headerLine);
-  const headers=splitCSVLine(headerLine,delim).map(h=>h.trim().toLowerCase().replace(/['"]/g,''));
-  const colMap=names=>{for(const n of names){const idx=headers.findIndex(h=>h.includes(n));if(idx>=0)return idx;}return -1;};
-  let dateCol=colMap(['datum','date','buchungsdatum','completed date','value date','valuta','wert']);
-  let descCol=colMap(['beschreibung','description','buchungstext','text','subject','usage','verwendungszweck','details','memo','title','name']);
-  let amtCol=colMap(['betrag','amount','umsatz','transaktionsbetrag','belopp']);
-  let creditCol=colMap(['gutschrift','credit','haben','eingang']);
-  let debitCol=colMap(['belastung','debit','soll','ausgang']);
-  if(dateCol<0) dateCol=0; if(descCol<0) descCol=1;
-  const results=[];
-  for(let i=headerIdx+1;i<lines.length;i++){
-    const cols=splitCSVLine(lines[i],delim).map(c=>c.trim().replace(/^["']|["']$/g,''));
-    if(cols.length<2) continue;
-    const dateRaw=cols[dateCol]||''; const date=parseISODate(dateRaw); if(!date) continue;
-    const desc=(cols[descCol]||'Unbekannt').replace(/\s+/g,' ').trim();
-    let amount=0, type='expense';
-    if(amtCol>=0){
-      const raw=(cols[amtCol]||'').replace(/[''']/g,'').replace(',','.');
-      amount=Math.abs(parseFloat(raw)||0);
-      type=parseFloat(raw.replace(/[^0-9.,-]/g,'').replace(',','.'))<0?'expense':'income';
-    } else if(creditCol>=0&&debitCol>=0){
-      const credit=parseFloat((cols[creditCol]||'').replace(/[^0-9.,-]/g,'').replace(',','.'))||0;
-      const debit=parseFloat((cols[debitCol]||'').replace(/[^0-9.,-]/g,'').replace(',','.'))||0;
-      if(credit>0){amount=credit;type='income';} else if(debit>0){amount=debit;type='expense';}
-    }
-    if(!amount) continue;
-    const fallbackCat=state.categories[0]?.id||'';
-    const guessedCat=guessCategoryFromDesc(desc);
-    results.push({id:uid(),date,description:desc,amount,type,category:guessedCat||fallbackCat,selected:true});
+// Ein Umbruch mitten in "…" gehört zum Feld, ein einzelnes " dagegen verschluckt keine Folgezeilen
+function splitCSVRows(text) {
+  const raw=text.replace(/^\uFEFF/,'').replace(/\r\n?/g,'\n').split('\n'), out=[];
+  const open=l=>(l.match(/"/g)||[]).length%2===1, newRow=/^\s*"?\d{1,4}[.\-\/]\d{1,2}[.\-\/]\d{2,4}/;
+  for(let i=0;i<raw.length;i++){
+    let l=raw[i], j=i;
+    while(open(l)&&j-i<10&&j+1<raw.length&&!newRow.test(raw[j+1])) l+=' '+raw[++j];
+    if(open(l)) l=raw[i]; else i=j;
+    if(l.trim()) out.push(l);
   }
-  return results;
+  return out;
+}
+const INCOME_TEXT=/gutschrift|lohn|salär|zahlungseingang|rückerstattung|vergütung von/i;
+function detectAndParseCSV(text) {
+  const lines=splitCSVRows(text);
+  if(lines.length<2) return [];
+  const DATE_COLS=['datum','date','buchungstag','valuta','wert'];
+  const MONEY_COLS=[['betrag','amount','umsatz','belopp','brutto','gross'],
+    ['gutschrift','credit','kredit','haben','eingang'],['belastung','lastschrift','debit','soll','ausgang']];
+  const NEVER='saldo|kontostand|balance|guthaben|datum|date|valuta';   // enthält Zahlen, ist aber nie der Betrag
+  const RARELY='karte|card|konto|account|iban|nummer|number|währung|currency|kurs|rate|original|detail|steuer|tax|gebühr|fee|kreditor|creditor|debitor|name|typ|umsatzart|text|status';
+  const headerCells=l=>splitCSVLine(l,detectDelimiter(l)).map(h=>h.trim().toLowerCase().replace(/['"]/g,''));
+  const isDate=c=>c==='buchung'||DATE_COLS.some(n=>c.includes(n));
+  // [Betrag, Gutschrift, Belastung] als Spaltennummern. RARELY zählt nur, wenn es sonst nichts gibt ("Betrag in Kontowährung")
+  const moneyCols=cells=>{
+    for(const skip of [new RegExp(NEVER+'|'+RARELY),new RegExp(NEVER)]){
+      const found=MONEY_COLS.map(names=>{for(const n of names){const i=cells.findIndex(c=>c.includes(n)&&!skip.test(c));if(i>=0)return i;}return -1;});
+      if(found.some(i=>i>=0)) return found;
+    }
+    return null;
+  };
+  // Kopfzeile = erste Zeile mit Datums- UND Betragsspalte (Vorspann wie "Datum von:" zählt nicht)
+  let headerIdx=lines.slice(0,25).findIndex(l=>{const c=headerCells(l);return c.length>=3&&c.some(isDate)&&moneyCols(c);});
+  if(headerIdx<0) headerIdx=0;
+  const headerLine=lines[headerIdx]; const delim=detectDelimiter(headerLine);
+  const headers=headerCells(headerLine);
+  const colMap=names=>{for(const n of names){const idx=headers.findIndex(h=>h.includes(n));if(idx>=0)return idx;}return -1;};
+  let dateCol=colMap(DATE_COLS); if(dateCol<0) dateCol=Math.max(0,headers.indexOf('buchung'));
+  let descCol=colMap(['beschreibung','description','buchungstext','text','subject','usage','verwendungszweck','details','memo','title','händler','merchant','name']);
+  if(descCol<0) descCol=1;
+  const typeCol=headers.findIndex(h=>h==='typ'||h==='type');
+  const catCol=headers.findIndex(h=>h==='kategorie');
+  const body=lines.slice(headerIdx+1).map(l=>splitCSVLine(l,delim).map(c=>c.trim().replace(/^(["'])(.*)\1$/,'$2')));
+  let [amtCol,creditCol,debitCol]=moneyCols(headers)||[-1,-1,-1], flagCol=-1;
+  if(creditCol>=0&&creditCol===debitCol){            // eine Spalte für beides: Zahl mit Vorzeichen oder Kennzeichen (S/H, Debit/Kredit)
+    if(body.some(c=>parseAmount(c[creditCol]))) amtCol=creditCol; else flagCol=creditCol;
+    creditCol=debitCol=-1;
+  } else if(creditCol>=0&&debitCol>=0) amtCol=-1;    // beide da: "Betrag" ist dann Fremdwährung oder Teilbetrag
+  else if(amtCol>=0) creditCol=debitCol=-1;
+  const rows=[];
+  body.forEach(cols=>{
+    const date=cols.length<2?'':parseISODate(cols[dateCol]||''); if(!date) return;
+    const num=i=>i>=0?parseAmount(cols[i])||0:0;
+    const value=num(creditCol)?Math.abs(num(creditCol)):num(debitCol)?-Math.abs(num(debitCol)):num(amtCol);
+    if(value) rows.push({cols,date,value});
+  });
+  // Richtung: Kennzeichen, sonst Vorzeichen, sonst Typ, sonst Text (Datei ganz ohne Vorzeichen: meist Kartenkäufe)
+  const minus=rows.filter(r=>r.value<0).length, signed=amtCol<0||minus>0||rows.some(r=>/^\+/.test(r.cols[amtCol]));
+  // Kartenabrechnung: Käufe stehen positiv da, nur die eigene Zahlung ist negativ
+  const flip=amtCol>=0&&minus>0&&minus<rows.length/2&&headers.some(h=>/karte|card|händler|merchant/.test(h));
+  const isIncome=(r,desc)=>{
+    const flag=flagCol>=0?r.cols[flagCol]||'':'', typ=typeCol>=0?r.cols[typeCol]||'':'';
+    if(/^[hckg]/i.test(flag)) return true;
+    if(/^[sdbl]/i.test(flag)) return false;
+    if(signed) return r.value>0!==flip;
+    if(/ausgabe|belastung|lastschrift|debit|expense/i.test(typ)) return false;
+    return /einnahme|gutschrift|credit|income/i.test(typ)||INCOME_TEXT.test(desc);
+  };
+  return markDuplicates(rows.map(r=>{
+    const desc=(r.cols[descCol]||'Unbekannt').replace(/\s+/g,' ').trim();
+    const label=catCol>=0?(r.cols[catCol]||''):'';
+    const ownCat=label&&state.categories.find(c=>!c.hidden&&(label===c.name||label===`${c.emoji} ${c.name}`));
+    return {id:uid(),date:r.date,description:desc,amount:Math.abs(r.value),type:isIncome(r,desc)?'income':'expense',
+      category:ownCat?ownCat.id:guessCategoryFromDesc(desc)||fallbackCatId(),selected:true};
+  }));
 }
 
 function splitCSVLine(line, delim) {
@@ -2256,21 +2738,24 @@ function splitCSVLine(line, delim) {
 }
 
 function guessCategoryFromDesc(desc) {
-  const d=desc.toLowerCase();
+  // Zuerst die eigenen Begriffe (Einstellungen → Auto-Erkennung), längster Treffer gewinnt
+  let best=null,bestLen=0;
+  state.categories.filter(c=>!c.hidden).forEach(c=>(c.aliases||[]).forEach(a=>{ if(a.length>bestLen&&termMatches(desc,a)){best=c;bestLen=a.length;} }));
+  if(best) return best.id;
   const keywords={
     'Lebensmittel':['migros','coop','aldi','lidl','spar','denner','volg','supermarkt','grocery','food','manor food','rewe','billa','edeka','netto'],
-    'Transport / ÖV':['sbb','zvv','bvb','zürcher','tram','bus','zug','bahn','postauto','flugzeug','uber','taxi','parking','autoparkierung','vbz'],
+    'Transport / ÖV':['sbb','zvv','bvb','zürcher','tram','bus','zug','bahn','postauto','flugzeug','uber','taxi','parking','autoparkierung','vbz','taxifahrt','bergbahnen'],
     'Essen gehen':['restaurant','café','cafe','mcdonalds','burger','pizza','sushi','mcdonald','kebab','take','kiosk','bäckerei','bakery','subway','starbucks','donut'],
-    'Gesundheit':['apotheke','arzt','doktor','spital','hospital','dentist','zahnarzt','physio','medikament','pharmacy','drogerie'],
+    'Gesundheit':['apotheke','arzt','doktor','spital','hospital','dentist','zahnarzt','physio','medikament','pharmacy','drogerie','kantonsspital','universitätsspital','arztpraxis'],
     'Krankenkasse':['krankenkasse','css','helsana','swica','concordia','sanitas','assura','visana','atupri','groupe mutuel'],
-    'Wohnen':['miete','nebenkosten','strom','gas','wasser','versicherung','hypothek','wg','hausrat','gebäude','ewz'],
+    'Wohnen':['miete','nebenkosten','strom','gas','wasser','versicherung','hypothek','wg','hausrat','gebäude','ewz','wohnungsmiete','stromrechnung'],
     'Abos & Tech':['netflix','spotify','amazon','apple','google','adobe','microsoft','icloud','youtube','disney','hbo','dropbox','linkedin','github','openai'],
     'Kleidung':['zara','h&m','uniqlo','nike','adidas','mango','zalando','c&a','about you','fashion','kleidung','schuhe'],
-    'Freizeit':['kino','cinema','concert','konzert','sport','fitness','gym','museum','theater','bibliothek','verein','spielzeug'],
-    'Reisen':['hotel','airbnb','booking','expedia','flug','flight','swissair','edelweiss','easyjet','swiss','ryanair','holiday'],
+    'Freizeit':['kino','cinema','concert','konzert','sport','fitness','gym','museum','theater','bibliothek','verein','spielzeug','kinobesuch','sportxx'],
+    'Reisen':['hotel','airbnb','booking','expedia','flug','flight','swissair','edelweiss','easyjet','swiss','ryanair','holiday','hotelplan'],
   };
   for(const [catName,kws] of Object.entries(keywords)){
-    if(kws.some(k=>d.includes(k))){
+    if(kws.some(k=>termMatches(desc,k))){
       const cat=state.categories.find(c=>c.name===catName);
       if(cat&&!cat.hidden) return cat.id;
     }
@@ -2282,17 +2767,17 @@ function showCSVPreview(rows) {
   const sec=document.getElementById('csv-preview-section');
   const count=document.getElementById('csv-preview-count');
   const tbody=document.getElementById('csv-preview-body');
-  if(!rows.length){alert('Keine Transaktionen gefunden. Überprüfe das CSV-Format.');return;}
-  sec.style.display='';
-  count.textContent=`${rows.length} Transaktionen erkannt`;
+  if(!rows.length){closeCsvPreview();alert('Keine Transaktionen gefunden. Überprüfe das CSV-Format.');return;}
+  sec.style.display='block';   // die CSS-Regel blendet den Bereich sonst aus
+  count.textContent=previewCountText(rows);
   const cats=state.categories.filter(c=>!c.hidden);
   tbody.innerHTML=rows.map((t,i)=>{
     const catOptHtml=cats.map(c=>`<option value="${sanitize(c.id)}"${c.id===t.category?' selected':''}>${sanitize(c.emoji)} ${sanitize(c.name)}</option>`).join('');
-    return `<tr>
+    return `<tr style="opacity:${t.selected?1:0.4}">
+      <td><input type="checkbox" ${t.selected?'checked':''} onchange="csvParsed[${i}].selected=this.checked;this.closest('tr').style.opacity=this.checked?1:0.4"></td>
       <td>${sanitize(t.date)}</td>
-      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${sanitize(t.description)}">${sanitize(t.description)}</td>
-      <td style="text-align:right;color:${t.type==='expense'?'var(--danger)':'var(--green)'}">
-        ${t.type==='expense'?'−':'+'} ${formatCHF(t.amount)}</td>
+      <td style="max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${sanitize(t.description)}">${sanitize(t.description)}${dupHtml(t)}</td>
+      <td style="text-align:right">${amountHtml(t,'csvParsed',i,'showCSVPreview(csvParsed)')}</td>
       <td>
         <select data-csv-idx="${i}" style="font-size:12px;padding:2px 4px;border:1px solid var(--border);border-radius:6px;background:var(--surface)" onchange="csvParsed[${i}].category=this.value">${catOptHtml}</select>
       </td>
@@ -2300,17 +2785,49 @@ function showCSVPreview(rows) {
   }).join('');
 }
 
+// Betrag in der Vorschau: Antippen tauscht Ausgabe/Einnahme, der Stift ändert den Betrag
+function amountHtml(t,rows,i,redraw){
+  const color=t.type==='expense'?'var(--danger)':'var(--green)';
+  const btn=(fn,title,style,label)=>`<button type="button" onclick="${fn}(${rows},${i});${redraw}" title="${title}" aria-label="${title}" style="border:none;background:none;font:inherit;cursor:pointer;${style}">${label}</button>`;
+  return `<span style="white-space:nowrap">`+btn('toggleImportType','Ausgabe oder Einnahme',`padding:0;color:${color}`,`${t.type==='expense'?'−':'+'} ${formatCHF(t.amount)}`)
+    +btn('editImportAmount','Betrag ändern','padding:0 0 0 8px;color:var(--text-secondary)','✎')+`</span>`;
+}
+function editImportAmount(rows,i){
+  const v=parseAmount(prompt('Betrag in CHF:',rows[i].amount.toFixed(2))||'');
+  if(v>0){ rows[i].amount=v; markDuplicates(rows); }
+}
+// Was es schon gibt, wird abgewählt (Datei zweimal importiert, Apple Pay). Jede Buchung deckt höchstens eine Zeile ab.
+// Die Bank bucht Kartenkäufe oft erst Tage später: gleicher Betrag mit gemeinsamem Wort zählt, ohne nur als Hinweis.
+function markDuplicates(rows){
+  const free=[...state.transactions], cents=t=>Math.round(t.amount*100), text=t=>String(t.description||'').toLowerCase().trim();
+  const COMMON=/^(kauf|karte|karten|zahlung|einkauf|dienstleistung|twint|vom|und|der|die|das|von|chf|zürich|zuerich|basel|bern|luzern|genf|winterthur|schweiz|switzerland|gmbh|unbekannt|debit|visa|mastercard)$/;
+  const words=t=>(text(t).match(/[a-zà-ÿ]{3,}/g)||[]).filter(w=>!COMMON.test(w));
+  const later=(r,t)=>{const d=(Date.parse(r.date)-Date.parse(t.date))/864e5;return d>0&&d<=5;};
+  const known=rows.map(r=>r.dup); rows.forEach(r=>{r.dup=r.maybe=false;});
+  [(r,t)=>r.date===t.date&&text(r)===text(t),(r,t)=>r.date===t.date,(r,t)=>later(r,t)&&words(r).some(w=>words(t).includes(w)),later].forEach((hit,step)=>rows.forEach(r=>{
+    const i=r.dup?-1:free.findIndex(t=>t.type===r.type&&cents(t)===cents(r)&&hit(r,t)); if(i<0) return;
+    if(step<3){ r.dup=true; free.splice(i,1); } else r.maybe=true;
+  }));
+  rows.forEach((r,i)=>{ if(r.dup!==!!known[i]) r.selected=!r.dup; });   // eigene Häkchen bleiben, solange sich nichts ändert
+  return rows;
+}
+function previewCountText(rows){
+  const d=rows.filter(r=>r.dup).length;
+  return `${rows.length} Transaktionen erkannt`+(d?`, ${d} davon schon gebucht und abgewählt`:'');
+}
+function dupHtml(t){return t.dup||t.maybe?`<div style="font-size:11px;color:var(--orange)">${t.dup?'schon gebucht':'gleicher Betrag kurz vorher gebucht – doppelt?'}</div>`:'';}
+function toggleImportType(rows,i){ rows[i].type=rows[i].type==='expense'?'income':'expense'; markDuplicates(rows); }
+
 function closeCsvPreview(){document.getElementById('csv-preview-section').style.display='none';csvParsed=[];}
 
 function confirmCsvImport(){
   document.querySelectorAll('#csv-preview-body select[data-csv-idx]').forEach(sel=>{const idx=parseInt(sel.dataset.csvIdx);if(!isNaN(idx)&&csvParsed[idx])csvParsed[idx].category=sel.value;});
-  if(!csvParsed.length)return;
-  const fallbackCat=state.categories[0]?.id||'';
-  csvParsed.forEach(t=>{state.transactions.push({id:t.id,date:t.date,description:t.description,amount:t.amount,type:t.type,category:t.category||fallbackCat});});
+  const rows=csvParsed.filter(t=>t.selected);if(!rows.length){if(csvParsed.length)alert('Keine Buchung ausgewählt.');return;}
+  rows.forEach(t=>{state.transactions.push({id:t.id,date:t.date,description:t.description,amount:t.amount,type:t.type,category:getCatById(t.category)?t.category:fallbackCatId()});});
   saveState();closeCsvPreview();
-  const months=csvParsed.map(t=>t.date.slice(0,7)).sort();const newestMonth=months[months.length-1];
+  const months=rows.map(t=>t.date.slice(0,7)).sort();const newestMonth=months[months.length-1];
   if(newestMonth&&newestMonth!==currentMonth)currentMonth=newestMonth;
-  renderAll();alert(`${csvParsed.length} Transaktionen importiert.`);
+  renderAll();alert(`${rows.length} Transaktionen importiert.`);
 }
 
 function triggerCSVImport(){document.getElementById('csv-file-input').click();}
@@ -2336,35 +2853,81 @@ async function extractPDFItems(arrayBuffer) {
 function parseBankTransactions(items) {
   const lines={};
   items.forEach(item=>{if(!item.str.trim())return;const key=`${item.page}_${item.y}`;if(!lines[key])lines[key]=[];lines[key].push(item);});
-  const sortedLines=Object.values(lines).sort((a,b)=>{const pa=a[0].page,pb=b[0].page;if(pa!==pb)return pa-pb;return pb[0].y-pa[0].y;});
-  const dateRe=/^\d{2}\.\d{2}\.\d{4}$|^\d{2}\.\d{2}\.\d{2}$|^\d{4}-\d{2}-\d{2}$/;
-  const amtRe=/^-?\d{1,3}(?:['']\d{3})*(?:\.\d{2})?$|^-?\d+\.\d{2}$/;
-  const results=[];
+  const sortedLines=Object.values(lines).sort((a,b)=>{const pa=a[0].page,pb=b[0].page;if(pa!==pb)return pa-pb;return b[0].y-a[0].y;});
+  const dateRe=/^\d{1,2}\.\d{1,2}\.(?:\d{4}|\d{2})$|^\d{4}-\d{2}-\d{2}$/;
+  const moneyRe=/^[-+]?(?:\d{1,3}(?:['’ʼ]\d{3})+|\d+)[.,]\d{2}-?$/;       // mit Rappen: sicher ein Betrag
+  const looseRe=/^[-+]?\d{1,3}(?:['’ʼ]\d{3})+-?$|^[-+]\d+$/;               // ohne Rappen: nur mit ' oder Vorzeichen
+  const spacedRe=/^[-+]?\d{1,3}(?:\s\d{3})+[.,]\d{2}-?$/;                     // "1 500.00" als ein Textstück
+  // Zeilen mit einem Stand statt einer Buchung. Die Tankstelle "Total" gehört nicht dazu
+  const stateRe=/^(?:(?:anfangs|schluss|end|zwischen)?saldo|kontostand|vortrag|(?:zwischen)?total(?=$| (?:der|per|in|chf|umsatz|belastungen|gutschriften|buchungen)\b)|übertrag(?=$| (?:von|auf|aus) (?:seite|blatt|vorseite)))/i;
+  // Kopfzeile mit eigenen Spalten für Belastung und Gutschrift: Die Lage sagt dann Betrag, Richtung und Saldo
+  const columns=cells=>{
+    const col=re=>cells.findIndex(c=>re.test(c.t));
+    const out=col(/^(?:belastung|lastschrift|soll$|debit|ausg[aä]ng|ausgabe)/i), inn=col(/^(?:gutschrift|haben$|kredit|credit|eing[aä]ng|einnahme)/i), saldo=col(/^(?:saldo|balance|kontostand)/i);
+    if(out<0||inn<0||cells.slice(Math.min(out,inn)+1,Math.max(out,inn)).some(c=>/^(?:\/|\||und|oder)$/i.test(c.t))) return null;   // "Belastung / Gutschrift" ist eine Spalte
+    return {list:[[-1,cells[out].x],[1,cells[inn].x],...(saldo<0?[]:[[0,cells[saldo].x]])],reach:Math.abs(cells[out].x-cells[inn].x)/2};
+  };
+  const inColumn=(money,cols)=>{
+    if(!cols) return {};
+    const hits=money.map(m=>({t:m.t,...cols.list.map(([side,x])=>({side,d:Math.abs(m.x-x)})).sort((a,b)=>a.d-b.d)[0]})).filter(h=>h.d<=cols.reach);
+    const own=hits.filter(h=>h.side).sort((a,b)=>a.d-b.d), saldo=hits.filter(h=>!h.side).pop();
+    if(!own.length) return saldo&&money.length===1?{standOnly:true}:{};
+    return own.some(h=>h.side!==own[0].side)?{}:{own:own[0].t,side:own[0].side,saldo:saldo?parseAmount(saldo.t):null};   // in beiden Spalten: Lage unbrauchbar
+  };
+  const found=[]; let saldoCol=false, cols=null;
   sortedLines.forEach(lineItems=>{
-    const sortedByX=lineItems.sort((a,b)=>a.x-b.x);
-    const text=sortedByX.map(i=>i.str).join(' ').replace(/\s+/g,' ').trim();
-    let dateMatch=null;
-    const parts=text.split(/\s+/);
-    for(const p of parts){if(dateRe.test(p)){dateMatch=p;break;}}
-    if(!dateMatch)return;
-    const date=parseISODate(dateMatch);if(!date)return;
-    let amount=0,type='expense';
-    for(let i=parts.length-1;i>=0;i--){
-      const p=parts[i].replace(/'/g,'');
-      if(amtRe.test(parts[i])){
-        const v=parseFloat(p);
-        if(!isNaN(v)&&Math.abs(v)>0){amount=Math.abs(v);type=v<0?'expense':'income';break;}
-      }
+    const cells=[];   // Wörter mit der Mitte ihrer Lage
+    lineItems.sort((a,b)=>a.x-b.x).forEach(i=>{
+      const s=(spacedRe.test(i.str.trim())?i.str.replace(/\s/g,''):i.str).replace(/[−–]/g,'-');
+      for(const m of s.matchAll(/\S+/g)) cells.push({t:m[0],x:i.x+(i.w||0)*(m.index+m[0].length/2)/s.length});
+    });
+    for(let k=cells.length-1;k>=0;k--){   // "- 45.30" → "-45.30", "45.30 -" → "45.30-"
+      const next=cells[k+1], ends=!next||dateRe.test(next.t);
+      if(!/^[-+]$/.test(cells[k].t)) continue;
+      if(!ends&&/^\d/.test(next.t)){ next.t=cells[k].t+next.t; cells.splice(k,1); }
+      else if(ends&&k&&cells[k].t==='-'&&moneyRe.test(cells[k-1].t)){ cells[k-1].t+='-'; cells.splice(k,1); }
     }
-    if(!amount)return;
-    const dateIdx=parts.indexOf(dateMatch);
-    const descParts=parts.slice(dateIdx+1).filter(p=>!amtRe.test(p)&&!dateRe.test(p));
-    const desc=descParts.join(' ').trim()||'Unbekannt';
-    const guessedCat=guessCategoryFromDesc(desc);
-    const fallbackCat=state.categories[0]?.id||'';
-    results.push({id:uid(),date,description:desc,amount,type,category:guessedCat||fallbackCat,selected:true});
+    const parts=cells.map(c=>c.t), text=parts.join(' ');
+    const dateIdx=parts.findIndex(p=>dateRe.test(p)&&parseISODate(p));
+    if(dateIdx<0){
+      if(parts.some(p=>moneyRe.test(p))) return;
+      if(/\b(?:saldo|balance|kontostand)\b/i.test(text)&&/datum|date|valuta|text|betrag|belastung|gutschrift/i.test(text)) saldoCol=true;
+      if(/\b(?:datum|date|valuta)\b/i.test(text)&&/\b(?:betrag|amount|saldo|balance|belastung(?:en)?|gutschrift(?:en)?|lastschrift(?:en)?|debit|credit)\b/i.test(text)) cols=columns(cells);
+      return;
+    }
+    const rest=cells.slice(dateIdx+1).filter(c=>!dateRe.test(c.t));
+    let money=rest.filter(c=>moneyRe.test(c.t));
+    if(!money.length) money=rest.filter(c=>looseRe.test(c.t)).slice(-1);
+    if(!money.length)return;
+    const desc=rest.filter(c=>!money.includes(c)).map(c=>c.t).join(' ')||'Unbekannt';
+    found.push({date:parseISODate(parts[dateIdx]),desc,money:money.map(c=>c.t),standOnly:stateRe.test(desc),...inColumn(money,cols)});
   });
-  return results;
+  const near=(a,b)=>Math.abs(a-b)<0.005, at=(r,n)=>parseAmount(r.money[r.money.length-n])||0;
+  // Die letzte Zahl ist nur der Saldo, wenn die Kopfzeile es sagt oder zwei Nachbarzeilen sich so verrechnen.
+  // Sonst ist sie der Betrag, davor steht z. B. die Fremdwährung.
+  const linked=(a,b)=>a.money.length>1&&b.money.length>1&&[a,b].some(r=>near(Math.abs(at(a,1)-at(b,1)),Math.abs(at(r,2))));
+  const hasSaldo=saldoCol||found.some((r,i)=>i>0&&linked(found[i-1],r));
+  const signOf=t=>/^-|-$/.test(t)?-1:t[0]==='+'?1:0;
+  const rows=found.map(r=>{
+    if(r.side) return {...r,amount:Math.abs(parseAmount(r.own)||0),sign:signOf(r.own)};
+    const two=!r.standOnly&&hasSaldo&&r.money.length>1, value=at(r,two?2:1);
+    return {...r,amount:Math.abs(value),sign:signOf(r.money[r.money.length-(two?2:1)]),saldo:two||r.standOnly?at(r,1):null};
+  });
+  // Vorzeichen: Beim Konto steht das Minus bei den Ausgaben, auf der Kartenabrechnung bei den wenigen Gutschriften
+  const open=rows.filter(r=>!r.side&&!r.standOnly&&r.amount), neg=open.filter(r=>r.sign<0), plain=open.filter(r=>!r.sign);
+  const credit=l=>l.some(r=>INCOME_TEXT.test(r.desc)||/ihre zahlung|r(?:ü|ue)ckverg(?:ü|ue)tung/i.test(r.desc)), plus=open.some(r=>r.sign>0);
+  const card=!hasSaldo&&!plus&&neg.length>0&&!credit(plain)&&(neg.length<plain.length||credit(neg));
+  const account=!card&&!plus&&neg.length>0&&neg.length>=plain.length;
+  return markDuplicates(rows.map((r,i)=>{
+    let sign=card&&!r.side?-r.sign:r.sign;
+    // Ohne Vorzeichen: der Saldo der Nachbarzeile verrät die Richtung (aufsteigende oder absteigende Liste)
+    for(const n of [rows[i-1],rows[i+1]]){
+      if(sign||r.saldo===null||!n||n.saldo===null)continue;
+      if(near(n.saldo-r.amount,r.saldo))sign=-1;else if(near(n.saldo+r.amount,r.saldo))sign=1;
+    }
+    if(!sign)sign=r.side||(account||INCOME_TEXT.test(r.desc)?1:-1);
+    return !r.standOnly&&r.amount&&{id:uid(),date:r.date,description:r.desc,amount:r.amount,type:sign<0?'expense':'income',category:guessCategoryFromDesc(r.desc)||fallbackCatId(),selected:true};
+  }).filter(Boolean));
 }
 
 function triggerPDFImport(){document.getElementById('pdf-file-input').click();}
@@ -2373,21 +2936,21 @@ async function handlePDFSelect(e){
   const indicator=document.getElementById('pdf-parsing-indicator'),countEl=document.getElementById('pdf-preview-count');
   document.getElementById('pdf-preview-section').style.display='';
   document.getElementById('pdf-preview-body').innerHTML='';
+  pdfParsed=[];   // Zeilen eines früheren PDFs dürfen nicht unsichtbar aktiv bleiben
   if(indicator)indicator.textContent='⏳ PDF wird gelesen…';if(countEl)countEl.textContent='';
   try{const buf=await file.arrayBuffer();const pages=await extractPDFItems(buf);pdfParsed=parseBankTransactions(pages);if(!pdfParsed.length){if(indicator)indicator.textContent='⚠ Keine Transaktionen gefunden.';return;}if(indicator)indicator.textContent='';renderPDFPreview();}catch(err){if(indicator)indicator.textContent='❌ Fehler: '+err.message;}
 }
 function renderPDFPreview(){
   const countEl=document.getElementById('pdf-preview-count'),tbody=document.getElementById('pdf-preview-body');
-  if(countEl)countEl.textContent=`${pdfParsed.length} Transaktionen erkannt`;
+  if(countEl)countEl.textContent=previewCountText(pdfParsed);
   const cats=state.categories.filter(c=>!c.hidden);
   tbody.innerHTML=pdfParsed.map((t,i)=>{
     const catOptHtml=cats.map(c=>`<option value="${sanitize(c.id)}"${c.id===t.category?' selected':''}>${sanitize(c.emoji)} ${sanitize(c.name)}</option>`).join('');
     return `<tr style="border-top:1px solid var(--border);opacity:${t.selected?1:0.4}">
       <td style="padding:6px 4px;text-align:center"><input type="checkbox" ${t.selected?'checked':''} onchange="pdfParsed[${i}].selected=this.checked;this.closest('tr').style.opacity=this.checked?1:0.4"></td>
       <td style="padding:6px 4px;white-space:nowrap;color:var(--text-secondary);font-size:12px">${sanitize(t.date)}</td>
-      <td style="padding:6px 4px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${sanitize(t.description)}">${sanitize(t.description)}</td>
-      <td style="padding:6px 4px;text-align:right;white-space:nowrap;color:${t.type==='expense'?'var(--danger)':'var(--green)'}">
-        ${t.type==='expense'?'−':'+'} ${formatCHF(t.amount)}</td>
+      <td style="padding:6px 4px;max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="${sanitize(t.description)}">${sanitize(t.description)}${dupHtml(t)}</td>
+      <td style="padding:6px 4px;text-align:right">${amountHtml(t,'pdfParsed',i,'renderPDFPreview()')}</td>
       <td style="padding:6px 4px">
         <select data-pdf-idx="${i}" style="font-size:12px;padding:2px 4px;border:1px solid var(--border);border-radius:6px;background:var(--surface)" onchange="pdfParsed[${i}].category=this.value">${catOptHtml}</select>
       </td>
@@ -2398,9 +2961,8 @@ function selectAllPDFRows(val){pdfParsed.forEach(t=>t.selected=val);renderPDFPre
 function closePDFPreview(){document.getElementById('pdf-preview-section').style.display='none';pdfParsed=[];}
 function confirmPDFImport(){
   document.querySelectorAll('#pdf-preview-body select[data-pdf-idx]').forEach(sel=>{const idx=parseInt(sel.dataset.pdfIdx);if(!isNaN(idx)&&pdfParsed[idx])pdfParsed[idx].category=sel.value;});
-  const toImport=pdfParsed.filter(t=>t.selected);if(!toImport.length)return;
-  const fallbackCat=state.categories[0]?.id||'';
-  toImport.forEach(t=>{state.transactions.push({id:t.id,date:t.date,description:t.description,amount:t.amount,type:t.type,category:t.category||fallbackCat});});
+  const toImport=pdfParsed.filter(t=>t.selected);if(!toImport.length){alert('Keine Buchung ausgewählt.');return;}
+  toImport.forEach(t=>{state.transactions.push({id:t.id,date:t.date,description:t.description,amount:t.amount,type:t.type,category:getCatById(t.category)?t.category:fallbackCatId()});});
   saveState();closePDFPreview();
   const months=toImport.map(t=>t.date.slice(0,7)).sort();const newestMonth=months[months.length-1];
   if(newestMonth&&newestMonth!==currentMonth)currentMonth=newestMonth;
@@ -2417,7 +2979,7 @@ function renderIncomeDisplay(){
   renderRateInfo();
 }
 function startEditIncome(){const input=document.getElementById('income-input'),display=document.getElementById('income-display');input.value=state.settings.monthlyIncome;input.style.display='';display.style.display='none';document.getElementById('income-save-btn').style.display='';document.getElementById('income-cancel-btn').style.display='';input.focus();input.select();}
-function saveIncome(){const val=parseFloat(document.getElementById('income-input').value);if(!isNaN(val)&&val>=0){state.settings.monthlyIncome=val;state.categories.forEach(c=>{const pct=CAT_PCT[c.name];if(pct!==undefined)c.budget=val>0?Math.round(val*pct/100/10)*10:c.budget;});}saveState();cancelEditIncome();renderAll();}
+function saveIncome(){const val=parseFloat(document.getElementById('income-input').value);if(!isNaN(val)&&val>=0){const changed=val!==state.settings.monthlyIncome;state.settings.monthlyIncome=val;if(changed&&val>0&&confirm('Sollen die Budgets der Standard-Kategorien an das neue Einkommen angepasst werden?\n\nOK = Budgets neu berechnen\nAbbrechen = meine Budgets behalten'))state.categories.forEach(c=>{const pct=CAT_PCT[c.name];if(pct!==undefined)c.budget=Math.round(val*pct/100/10)*10;});}saveState();cancelEditIncome();renderAll();}
 function cancelEditIncome(){document.getElementById('income-input').style.display='none';document.getElementById('income-display').style.display='';document.getElementById('income-save-btn').style.display='none';document.getElementById('income-cancel-btn').style.display='none';renderIncomeDisplay();}
 
 // ═══════════════════════════════════════════════
@@ -2439,10 +3001,23 @@ function renderKategorien(){
     </tr>`;
   }).join('');
 }
-function saveCatRow(id){const cat=state.categories.find(c=>c.id===id);if(!cat)return;const emoji=document.getElementById('ce-emoji-'+id)?.value.trim();const name=document.getElementById('ce-name-'+id)?.value.trim();const budget=document.getElementById('ce-budget-'+id)?.value;const aliasesRaw=document.getElementById('ce-aliases-'+id)?.value;if(emoji)cat.emoji=emoji;if(name)cat.name=name;if(budget!==undefined)cat.budget=parseFloat(budget)||0;if(aliasesRaw!==undefined)cat.aliases=aliasesRaw.split(',').map(a=>a.trim()).filter(Boolean);saveState();renderOverview();const total=state.categories.filter(c=>!c.hidden).reduce((s,c)=>s+(c.budget||0),0);const el=document.getElementById('budget-summary');if(el)el.textContent=`Total budgetiert: ${fmt(total)}`;}
+function saveCatRow(id){
+  const cat=state.categories.find(c=>c.id===id);if(!cat)return;
+  // Nur wirklich geänderte Felder übernehmen (der Abgleich kann den Rest inzwischen erneuert haben)
+  const field=name=>{const el=document.getElementById(`ce-${name}-${id}`);if(!el||el.value===el.defaultValue)return null;el.defaultValue=el.value;return el.value.trim();};
+  const emoji=field('emoji'),name=field('name'),budget=field('budget'),aliases=field('aliases');
+  if(emoji===null&&name===null&&budget===null&&aliases===null)return;
+  if(emoji)cat.emoji=emoji;
+  if(name){if(cat.name==='Motorrad-Benzin')cat.role='fuel';cat.name=name;}
+  if(budget!==null)cat.budget=Math.max(0,parseFloat(budget)||0);
+  if(aliases!==null)cat.aliases=aliases.split(',').map(a=>a.trim()).filter(Boolean);
+  saveState();renderOverview();
+  const total=state.categories.filter(c=>!c.hidden).reduce((s,c)=>s+(c.budget||0),0);
+  const el=document.getElementById('budget-summary');if(el)el.textContent=`Total budgetiert: ${fmt(total)}`;
+}
 function toggleCatHidden(id){const cat=state.categories.find(c=>c.id===id);if(!cat)return;cat.hidden=!cat.hidden;saveState();renderKategorien();renderOverview();const total=state.categories.filter(c=>!c.hidden).reduce((s,c)=>s+(c.budget||0),0);const el=document.getElementById('budget-summary');if(el)el.textContent=`Total budgetiert: ${fmt(total)}`;}
 function deleteCategory(id){const hasT=state.transactions.some(t=>t.category===id);if(hasT){alert('Diese Kategorie hat Transaktionen und kann nicht gelöscht werden.');return;}if(!confirm('Kategorie löschen?'))return;state.categories=state.categories.filter(c=>c.id!==id);saveState();renderAll();}
-function addCategory(){const emoji=document.getElementById('new-cat-emoji').value.trim()||'🏷️';const name=document.getElementById('new-cat-name').value.trim();const budget=parseFloat(document.getElementById('new-cat-budget').value)||0;if(!name){alert('Bitte gib einen Namen ein.');return;}state.categories.push({id:uid(),emoji,name,budget});saveState();document.getElementById('new-cat-emoji').value='';document.getElementById('new-cat-name').value='';document.getElementById('new-cat-budget').value='';renderAll();}
+function addCategory(){const emoji=document.getElementById('new-cat-emoji').value.trim()||'🏷️';const name=document.getElementById('new-cat-name').value.trim();const budget=Math.max(0,parseFloat(document.getElementById('new-cat-budget').value)||0);if(!name){alert('Bitte gib einen Namen ein.');return;}state.categories.push({id:uid(),emoji,name,budget});saveState();document.getElementById('new-cat-emoji').value='';document.getElementById('new-cat-name').value='';document.getElementById('new-cat-budget').value='';renderAll();}
 
 // ═══════════════════════════════════════════════
 //  SPARZIELE
@@ -2453,7 +3028,14 @@ function renderSparziele(){
   container.innerHTML=state.goals.map(g=>{
     const pct=g.target>0?Math.min(100,(g.current/g.target)*100):0;
     let metaHtml=`<span>${pct.toFixed(1)}% erreicht</span>`;
-    if(g.deadline){const today=new Date();today.setHours(0,0,0,0);const dl=new Date(g.deadline);dl.setHours(0,0,0,0);const days=Math.ceil((dl-today)/86400000);const remaining=g.target-g.current;if(days>0){const projected=days>0?(remaining/days*30).toFixed(0):0;metaHtml+=`<span>${days} Tage verbleibend</span>`;metaHtml+=remaining>0?`<span style="color:var(--orange)">~CHF ${projected}/Mo. nötig</span>`:`<span style="color:var(--green)">Ziel erreicht! 🎉</span>`;}else{metaHtml+=`<span style="color:var(--danger)">Frist abgelaufen</span>`;}}
+    const remaining=g.target-g.current;
+    if(g.target>0&&remaining<=0)metaHtml+=`<span style="color:var(--green)">Ziel erreicht! 🎉</span>`;
+    else if(g.deadline){
+      const days=Math.round((Date.parse(g.deadline)-Date.parse(todayISO()))/86400000);   // reine Kalendertage
+      if(days<0)metaHtml+=`<span style="color:var(--danger)">Frist abgelaufen</span>`;
+      else if(days===0)metaHtml+=`<span style="color:var(--orange)">Frist ist heute</span>`;
+      else metaHtml+=`<span>${days===1?'1 Tag':days+' Tage'} verbleibend</span><span style="color:var(--orange)">~CHF ${(remaining/days*30).toFixed(0)}/Mo. nötig</span>`;
+    }
     return `<div class="goal-card">
       <div class="goal-header">
         <div class="goal-name">${sanitize(g.name)}</div>
@@ -2482,10 +3064,19 @@ function renderSparziele(){
     </div>`;
   }).join('');
 }
-function toggleGoalEdit(id){document.getElementById('goal-edit-'+id).classList.toggle('open');}
-function saveGoalEdit(id){const g=state.goals.find(g=>g.id===id);if(!g)return;g.name=document.getElementById('ge-name-'+id).value.trim()||g.name;g.current=parseFloat(document.getElementById('ge-current-'+id).value)||0;g.target=parseFloat(document.getElementById('ge-target-'+id).value)||g.target;g.deadline=document.getElementById('ge-deadline-'+id).value||null;saveState();renderSparziele();}
+function toggleGoalEdit(id){document.getElementById('goal-edit-'+id).classList.toggle('open');if(_renderPending)renderSoon();}
+function saveGoalEdit(id){
+  const g=state.goals.find(g=>g.id===id);if(!g)return;
+  const field=name=>{const el=document.getElementById(`ge-${name}-${id}`);return el.value===el.defaultValue?null:el.value.trim();};
+  const name=field('name'),current=field('current'),target=field('target'),deadline=field('deadline');
+  if(name)g.name=name;
+  if(current!==null)g.current=Math.max(0,parseFloat(current)||0);
+  if(target!==null&&parseFloat(target)>0)g.target=parseFloat(target);
+  if(deadline!==null)g.deadline=deadline||null;
+  saveState();renderSparziele();if(_renderPending)renderSoon();
+}
 function deleteGoal(id){if(!confirm('Sparziel löschen?'))return;state.goals=state.goals.filter(g=>g.id!==id);saveState();renderSparziele();}
-function addGoal(){const name=document.getElementById('new-goal-name').value.trim();const target=parseFloat(document.getElementById('new-goal-target').value)||0;const current=parseFloat(document.getElementById('new-goal-current').value)||0;const deadline=document.getElementById('new-goal-deadline').value||null;if(!name){alert('Bitte gib einen Namen ein.');return;}if(!target){alert('Bitte gib einen Zielbetrag ein.');return;}state.goals.push({id:uid(),name,target,current,deadline});saveState();document.getElementById('new-goal-name').value='';document.getElementById('new-goal-target').value='';document.getElementById('new-goal-current').value='';document.getElementById('new-goal-deadline').value='';renderSparziele();}
+function addGoal(){const name=document.getElementById('new-goal-name').value.trim();const target=parseFloat(document.getElementById('new-goal-target').value)||0;const current=Math.max(0,parseFloat(document.getElementById('new-goal-current').value)||0);const deadline=document.getElementById('new-goal-deadline').value||null;if(!name){alert('Bitte gib einen Namen ein.');return;}if(target<=0){alert('Bitte gib einen Zielbetrag über 0 ein.');return;}state.goals.push({id:uid(),name,target,current,deadline});saveState();document.getElementById('new-goal-name').value='';document.getElementById('new-goal-target').value='';document.getElementById('new-goal-current').value='';document.getElementById('new-goal-deadline').value='';renderSparziele();}
 
 // ═══════════════════════════════════════════════
 //  EXPORT / IMPORT
@@ -2494,30 +3085,61 @@ function triggerCSVImport(){document.getElementById('csv-file-input').click();}
 function downloadFile(content,filename,type){const blob=new Blob([content],{type});const url=URL.createObjectURL(blob);const a=document.createElement('a');a.href=url;a.download=filename;a.click();URL.revokeObjectURL(url);}
 function exportCSV(){const rows=[['Datum','Beschreibung','Kategorie','Betrag','Typ']];[...state.transactions].sort((a,b)=>b.date.localeCompare(a.date)).forEach(t=>{const cat=getCatById(t.category);rows.push([formatDate(t.date),t.description,cat?`${cat.emoji} ${cat.name}`:'Unkategorisiert',t.amount.toFixed(2),t.type==='expense'?'Ausgabe':'Einnahme']);});const csv=rows.map(r=>r.map(v=>`"${String(v).replace(/"/g,'""')}"`).join(',')).join('\r\n');downloadFile('﻿'+csv,`budget-ch-${todayISO()}.csv`,'text/csv;charset=utf-8');}
 function exportJSON(){downloadFile(JSON.stringify(state,null,2),`budget-ch-backup-${todayISO()}.json`,'application/json');}
-function importJSON(e){const file=e.target.files[0];if(!file)return;const reader=new FileReader();reader.onload=ev=>{try{const imported=JSON.parse(ev.target.result);if(!imported.transactions||!imported.categories){alert('Ungültiges Backup-Format.');return;}if(!confirm('Alle aktuellen Daten mit dem Backup überschreiben?'))return;state=imported;saveState();renderAll();alert('Import erfolgreich!');}catch(err){alert('Fehler beim Importieren: Ungültige JSON-Datei.');}};reader.readAsText(file);e.target.value='';}
+function importJSON(e){
+  const file=e.target.files[0];if(!file)return;
+  const reader=new FileReader();
+  reader.onload=ev=>{
+    let next,noDate=0;
+    try{   // erst vollständig prüfen, dann ersetzen
+      const raw=JSON.parse(ev.target.result);
+      if(!raw||!Array.isArray(raw.transactions)||!Array.isArray(raw.categories)||!raw.categories.length)throw new Error('Das ist kein Backup dieser App.');
+      const bad=raw.transactions.filter(t=>!t||!Number.isFinite(parseFloat(t.amount))).length;
+      if(bad)throw new Error(`${bad} Buchung(en) ohne gültigen Betrag.`);
+      next=normalizeState(raw);
+      noDate=raw.transactions.filter(t=>!parseISODate(String(t.date||''))).length;
+    }catch(err){alert('Nichts importiert, deine Daten sind unverändert.\n\n'+(err instanceof SyntaxError?'Die Datei ist beschädigt.':err.message));return;}
+    if(!confirm('Alle aktuellen Daten mit dem Backup überschreiben?'))return;
+    state=next;saveState();renderAll();alert('Import erfolgreich!'+(noDate?`\n\nBei ${noDate} Buchung(en) war das Datum unlesbar. Dort steht jetzt der Tag der Erfassung, bitte prüfen.`:''));
+  };
+  reader.readAsText(file);e.target.value='';
+}
 
-function resetApp(){if(!confirm('Alle lokalen Daten wirklich löschen?\n\nDieser Vorgang kann nicht rückgängig gemacht werden.'))return;localStorage.removeItem(STORAGE_KEY);window.location.reload();}
+function resetApp(){
+  const text=_localMode
+    ?'Alle lokalen Daten wirklich löschen?\n\nDieser Vorgang kann nicht rückgängig gemacht werden.'
+    :'Daten auf diesem Gerät löschen und neu aus der Cloud laden?\n\nDie Cloud-Daten bleiben erhalten.'+(hasUnsynced()?' Noch nicht hochgeladene Änderungen gehen verloren.':'');
+  if(!confirm(text))return;
+  resetSync();
+  localStorage.removeItem(_localMode?LOCAL_KEY:CLOUD_KEY);localStorage.removeItem(STORAGE_KEY);
+  window.location.reload();
+}
 
 // ═══════════════════════════════════════════════
 //  BOOT (apikey-Modus) — ganz am Ende, damit alle const/Funktionen bereit sind
 // ═══════════════════════════════════════════════
-function bootApiKeyMode() {
-  const saved    = localStorage.getItem('budget_ch_apikey');
-  const savedUrl = localStorage.getItem('budget_ch_workerurl');
-  if (saved) {
-    _userApiKey = saved;
-    _workerUrl  = savedUrl || 'https://budget-tracker-ch.questside.workers.dev';
-    _localMode  = false;
-    state = loadState();
-    // Frische Server-Daten holen, dann rendern
-    syncFromServer();
-    if (state.settings.monthlyIncome > 0 || state.transactions.length > 0) {
-      showApp();
-    } else {
-      showSetupWizard();
-    }
-  } else {
+async function bootApiKeyMode() {
+  const saved = localStorage.getItem('budget_ch_apikey');
+  if (!saved) {
+    // Altbestand ohne Anmeldung gehört zum Lokal-Modus
+    const old = localStorage.getItem(STORAGE_KEY);
+    if (old && !localStorage.getItem(LOCAL_KEY)) { localStorage.setItem(LOCAL_KEY, old); localStorage.removeItem(STORAGE_KEY); }
     showApiKeyLogin();
+    return;
+  }
+  _userApiKey = saved;
+  _workerUrl  = localStorage.getItem('budget_ch_workerurl') || 'https://budget-tracker-ch.questside.workers.dev';
+  _localMode  = false;
+  openCloudStore(_workerUrl);
+  if (hasUserData()) { showApp(); syncNow(); return; }
+  // Nichts auf dem Gerät: erst den Server fragen. Die Einrichtung kommt nur, wenn er sicher leer ist.
+  const synced = await syncNow();
+  if (hasUserData()) showApp();
+  else if (synced) showSetupWizard();
+  else {
+    showApiKeyLogin();
+    document.getElementById('ak-url').value = _workerUrl;
+    document.getElementById('ak-key').value = saved;
+    document.getElementById('ak-error').textContent = 'Server nicht erreichbar oder Schlüssel ungültig. Bitte nochmals verbinden.';
   }
 }
 
